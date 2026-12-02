@@ -1,0 +1,28 @@
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
+      - org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration
+      - org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration
+      - org.springframework.boot.batch.autoconfigure.BatchAutoConfiguration
+  docker:
+    compose:
+      enabled: false
+
+app:
+  security:
+    keycloak:
+      sync-on-startup: false
+      customer-issuer: http://localhost:8180/realms/payledger-customer
+      staff-issuer: http://localhost:8180/realms/payledger-staff
+      audience: payledger-api
+      admin:
+        server-url: http://localhost:8180
+        customer-realm: payledger-customer
+        staff-realm: payledger-staff
+        client-id: payledger-backend-admin
+        client-secret: test-secret
+  cors:
+    allowed-origin: http://localhost:5173

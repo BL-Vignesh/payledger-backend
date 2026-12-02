@@ -1,0 +1,76 @@
+package com.bridgelabz.payledger.controller;
+
+import com.bridgelabz.payledger.dto.DisableUserRequest;
+import com.bridgelabz.payledger.dto.UserStatusResponse;
+import com.bridgelabz.payledger.security.CurrentUser;
+import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
+import com.bridgelabz.payledger.service.UserService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Validator;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * Administrative HTTP endpoints for user lifecycle management.
+ * Restricted to {@code PLATFORM_ADMIN}.
+ */
+@RestController
+@RequestMapping("/api/v1/admin/users")
+public class UserController {
+
+    private final UserService userService;
+    private final KeycloakSecurityProperties securityProperties;
+    private final ObjectMapper objectMapper;
+    private final Validator validator;
+
+    public UserController(
+            UserService userService,
+            KeycloakSecurityProperties securityProperties,
+            ObjectMapper objectMapper,
+            Validator validator
+    ) {
+        this.userService = userService;
+        this.securityProperties = securityProperties;
+        this.objectMapper = objectMapper;
+        this.validator = validator;
+    }
+
+    @PostMapping("/{id}/disable")
+    public ResponseEntity<UserStatusResponse> disableUser(
+            @PathVariable String id,
+            HttpServletRequest httpRequest,
+            Authentication authentication
+    ) throws IOException {
+        DisableUserRequest body = parseOptionalRequest(httpRequest);
+        CurrentUser actor = CurrentUser.from(authentication, securityProperties);
+        return ResponseEntity.ok(userService.disableUser(id, body, actor.subject()));
+    }
+
+    private DisableUserRequest parseOptionalRequest(HttpServletRequest httpRequest) throws IOException {
+        byte[] raw = httpRequest.getInputStream().readAllBytes();
+        String json = new String(raw, StandardCharsets.UTF_8).trim();
+        if (json.isEmpty()) {
+            return null;
+        }
+        DisableUserRequest dto = objectMapper.readValue(json, DisableUserRequest.class);
+        Set<ConstraintViolation<DisableUserRequest>> violations = validator.validate(dto);
+        if (!violations.isEmpty()) {
+            String message = violations.stream()
+                    .map(ConstraintViolation::getMessage)
+                    .collect(Collectors.joining("; "));
+            throw new IllegalArgumentException(message);
+        }
+        return dto;
+    }
+}
