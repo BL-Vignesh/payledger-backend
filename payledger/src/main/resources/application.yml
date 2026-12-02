@@ -1,0 +1,141 @@
+# =========================================================
+# PAYLEDGER - SPRING BOOT APPLICATION CONFIGURATION
+# PostgreSQL 16+ | Modular Monolith | Multi-Realm Keycloak
+# =========================================================
+
+spring:
+  application:
+    name: payledger
+  config:
+    # Loads local .env when present (never commit .env); production uses real env vars.
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:payledger/.env[.properties]
+  docker:
+    compose:
+      # Managed externally via `docker compose up -d` so app restarts do not stop
+      # containers and explicit Redis password configuration is honored.
+      enabled: ${DOCKER_COMPOSE_AUTO_ENABLED:false}
+
+  # ---------------------------------------------------------
+  # POSTGRESQL DATABASE
+  # ---------------------------------------------------------
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/payledger}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:root}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      pool-name: PayLedgerHikariPool
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:10}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+
+  # ---------------------------------------------------------
+  # JPA / HIBERNATE
+  # Flyway manages schema; Hibernate validates it.
+  # ---------------------------------------------------------
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: payledger
+        jdbc:
+          time_zone: UTC
+        format_sql: true
+    show-sql: ${SHOW_SQL:false}
+
+  # ---------------------------------------------------------
+  # FLYWAY DATABASE MIGRATIONS
+  # ---------------------------------------------------------
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    schemas: payledger
+    default-schema: payledger
+    create-schemas: true
+    validate-on-migrate: true
+    clean-disabled: true
+
+  # ---------------------------------------------------------
+  # SQL INITIALIZATION
+  # Flyway is the only schema initialization mechanism.
+  # ---------------------------------------------------------
+  sql:
+    init:
+      mode: never
+
+  # ---------------------------------------------------------
+  # REDIS (OTP, rate limiting, cache)
+  # ---------------------------------------------------------
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:change-me-redis}
+
+  # ---------------------------------------------------------
+  # JSON / JACKSON 3 / TIMEZONE
+  # ---------------------------------------------------------
+  jackson:
+    time-zone: UTC
+    datatype:
+      datetime:
+        write-dates-as-timestamps: false
+
+server:
+  port: ${SERVER_PORT:8080}
+  error:
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never
+    include-exception: false
+
+# ---------------------------------------------------------
+# ACTUATOR / HEALTH ENDPOINTS
+# ---------------------------------------------------------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when_authorized
+      probes:
+        enabled: true
+
+# ---------------------------------------------------------
+# LOGGING
+# ---------------------------------------------------------
+logging:
+  level:
+    root: INFO
+    com.bridgelabz.payledger: DEBUG
+    org.springframework.security: INFO
+    org.hibernate.SQL: ${HIBERNATE_SQL_LOG_LEVEL:WARN}
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%n"
+
+# ---------------------------------------------------------
+# PAYLEDGER SECURITY & CORS CONFIGURATION
+# Never hardcode production secrets; inject via env vars.
+# ---------------------------------------------------------
+app:
+  security:
+    keycloak:
+      customer-issuer: ${KEYCLOAK_CUSTOMER_ISSUER:http://localhost:8180/realms/payledger-customer}
+      staff-issuer: ${KEYCLOAK_STAFF_ISSUER:http://localhost:8180/realms/payledger-staff}
+      audience: ${KEYCLOAK_API_AUDIENCE:payledger-api}
+      admin:
+        server-url: ${KEYCLOAK_SERVER_URL:http://localhost:8180}
+        customer-realm: ${KEYCLOAK_CUSTOMER_REALM:payledger-customer}
+        staff-realm: ${KEYCLOAK_STAFF_REALM:payledger-staff}
+        client-id: ${KEYCLOAK_ADMIN_CLIENT_ID:payledger-backend-admin}
+        client-secret: ${KEYCLOAK_ADMIN_CLIENT_SECRET:}
+  cors:
+    allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173}

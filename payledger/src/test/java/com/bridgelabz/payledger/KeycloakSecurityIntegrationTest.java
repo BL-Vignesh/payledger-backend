@@ -1,0 +1,496 @@
+package com.bridgelabz.payledger;
+
+import com.bridgelabz.payledger.dto.SigninResponse;
+import com.bridgelabz.payledger.entity.AppUser;
+import com.bridgelabz.payledger.repository.AppUserRepository;
+import com.bridgelabz.payledger.security.CurrentUser;
+import com.bridgelabz.payledger.security.KeycloakJwtDecoderFactory;
+import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
+import com.bridgelabz.payledger.service.KeycloakAdminService;
+import com.nimbusds.jose.JOSEObjectType;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Instant;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class KeycloakSecurityIntegrationTest {
+
+    private static final String CUSTOMER_ISSUER = "http://localhost:8180/realms/payledger-customer";
+    private static final String STAFF_ISSUER = "http://localhost:8180/realms/payledger-staff";
+    private static final String UNKNOWN_ISSUER = "http://untrusted.example.com/realms/fake";
+    private static final String API_AUDIENCE = "payledger-api";
+
+    private static final RSAKey CUSTOMER_KEY = generateRsaKey("customer-key-1");
+    private static final RSAKey STAFF_KEY = generateRsaKey("staff-key-1");
+    private static final RSAKey ROGUE_KEY = generateRsaKey("rogue-key-1");
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private KeycloakAdminService keycloakAdminService;
+
+    @MockitoBean
+    private AppUserRepository appUserRepository;
+
+    @TestConfiguration
+    static class TestSecuritySupportConfig {
+
+        @Bean
+        @Primary
+        KeycloakJwtDecoderFactory testKeycloakJwtDecoderFactory() {
+            return (issuer, validator) -> {
+                RSAKey key = issuer.equals(CUSTOMER_ISSUER) ? CUSTOMER_KEY : STAFF_KEY;
+                try {
+                    NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey(key.toRSAPublicKey()).build();
+                    decoder.setJwtValidator(validator);
+                    return decoder;
+                } catch (Exception ex) {
+                    throw new IllegalStateException("Failed to build test NimbusJwtDecoder", ex);
+                }
+            };
+        }
+
+        @RestController
+        static class ProtectedProbeController {
+
+            private final KeycloakSecurityProperties properties;
+
+            ProtectedProbeController(KeycloakSecurityProperties properties) {
+                this.properties = properties;
+            }
+
+            @GetMapping("/api/v1/customer/probe")
+            @PreAuthorize("hasAuthority('REALM_CUSTOMER') and hasRole('CUSTOMER')")
+            ResponseEntity<CurrentUser> customerProbe(Authentication auth) {
+                return ResponseEntity.ok(CurrentUser.from(auth, properties));
+            }
+
+            @GetMapping("/api/v1/staff/probe")
+            @PreAuthorize("hasAuthority('REALM_STAFF') and hasRole('PLATFORM_ADMIN')")
+            ResponseEntity<CurrentUser> staffProbe(Authentication auth) {
+                return ResponseEntity.ok(CurrentUser.from(auth, properties));
+            }
+        }
+    }
+
+    @Test
+    void signupProvisionsUserInKeycloakAndPersistsToAppUser() throws Exception {
+        when(appUserRepository.existsByUsernameIgnoreCase("new_cust_01")).thenReturn(false);
+        when(appUserRepository.existsByEmailIgnoreCase("new_cust_01@payledger.local")).thenReturn(false);
+        when(appUserRepository.existsByMobile("9876543210")).thenReturn(false);
+        when(keycloakAdminService.provisionCustomerRealmUser(
+                eq("new_cust_01"),
+                eq("new_cust_01@payledger.local"),
+                eq("9876543210"),
+                eq("New"),
+                eq("Customer"),
+                any(char[].class),
+                eq("CUSTOMER")
+        )).thenReturn("kc-user-uuid-1");
+        when(appUserRepository.save(any(AppUser.class))).thenAnswer(inv -> {
+            AppUser u = inv.getArgument(0);
+            u.setId(101L);
+            return u;
+        });
+
+        mockMvc.perform(post("/api/v1/auth/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "new_cust_01",
+                                  "email": "new_cust_01@payledger.local",
+                                  "mobile": "9876543210",
+                                  "firstName": "New",
+                                  "lastName": "Customer",
+                                  "password": "TempPass@123"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(101))
+                .andExpect(jsonPath("$.keycloakUserId").value("kc-user-uuid-1"))
+                .andExpect(jsonPath("$.name").value("New Customer"))
+                .andExpect(jsonPath("$.mobile").value("9876543210"))
+                .andExpect(jsonPath("$.tierCode").value("BASIC"))
+                .andExpect(jsonPath("$.kycStatus").value("NOT_STARTED"))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.realm").value("payledger-customer"))
+                .andExpect(jsonPath("$.role").value("CUSTOMER"));
+
+        verify(appUserRepository).save(any(AppUser.class));
+    }
+
+    @Test
+    void signupRejectsDuplicateUsernameMobileAndInvalidRole() throws Exception {
+        when(appUserRepository.existsByUsernameIgnoreCase("existing_user")).thenReturn(true);
+
+        mockMvc.perform(post("/api/v1/auth/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "existing_user",
+                                  "email": "existing@payledger.local",
+                                  "mobile": "9876543211",
+                                  "firstName": "Existing",
+                                  "lastName": "User",
+                                  "password": "TempPass@123"
+                                }
+                                """))
+                .andExpect(status().isConflict());
+
+        mockMvc.perform(post("/api/v1/auth/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "attacker",
+                                  "email": "attacker@payledger.local",
+                                  "mobile": "9876543212",
+                                  "firstName": "Bad",
+                                  "lastName": "Actor",
+                                  "password": "TempPass@123",
+                                  "role": "PLATFORM_ADMIN"
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void publicSigninReturnsKeycloakTokenWhenUserExists() throws Exception {
+        when(keycloakAdminService.authenticateUser(
+                eq("customer_test"), any(char[].class), eq("customer")
+        )).thenReturn(new SigninResponse(
+                "mock.access.jwt", "mock.refresh.jwt", "Bearer", 300L, "payledger-customer", "customer_test"
+        ));
+        when(appUserRepository.findByUsernameIgnoreCaseAndRealmName("customer_test", "payledger-customer"))
+                .thenReturn(Optional.empty());
+        when(keycloakAdminService.findRealmUser("payledger-customer", "customer_test"))
+                .thenReturn(Optional.of(new KeycloakAdminService.KeycloakUserRecord(
+                        "kc-cust-test", "customer_test", "customer_test@payledger.local",
+                        "Customer", "Test", true, "payledger-customer", "CUSTOMER", null
+                )));
+        when(appUserRepository.findByKeycloakUserId("kc-cust-test")).thenReturn(Optional.empty());
+        when(appUserRepository.save(any(AppUser.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        mockMvc.perform(post("/api/v1/auth/signin")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "customer_test",
+                                  "password": "Customer@123",
+                                  "realm": "customer"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("mock.access.jwt"))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.realm").value("payledger-customer"))
+                .andExpect(jsonPath("$.username").value("customer_test"));
+    }
+
+    @Test
+    void publicSigninReturns401WhenUserNotPresentInKeycloak() throws Exception {
+        when(keycloakAdminService.authenticateUser(
+                eq("missing_user"), any(char[].class), eq("customer")
+        )).thenThrow(new BadCredentialsException("Invalid username or password"));
+
+        mockMvc.perform(post("/api/v1/auth/signin")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "missing_user",
+                                  "password": "WrongPassword",
+                                  "realm": "customer"
+                                }
+                                """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401));
+    }
+
+    @Test
+    void unknownPublicRouteReturns404InsteadOf401ErrorMask() throws Exception {
+        mockMvc.perform(get("/api/v1/public/does-not-exist"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void validCustomerJwtPassesMultiRealmResourceServerValidation() throws Exception {
+        String token = mintAccessToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-1", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+
+        mockMvc.perform(get("/api/v1/customer/probe")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.realm").value("CUSTOMER"))
+                .andExpect(jsonPath("$.roles[0]").value("CUSTOMER"));
+    }
+
+    @Test
+    void validStaffJwtPassesAndRespectsRealmIsolation() throws Exception {
+        String staffToken = mintAccessToken(
+                STAFF_KEY, STAFF_ISSUER, "staff-sub-1", "admin_test",
+                List.of(API_AUDIENCE), List.of("PLATFORM_ADMIN"), Instant.now().plusSeconds(300)
+        );
+
+        mockMvc.perform(get("/api/v1/staff/probe")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.realm").value("STAFF"));
+
+        mockMvc.perform(get("/api/v1/customer/probe")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void invalidExpiredUnknownIssuerWrongAudienceAndIdTokensReturn401() throws Exception {
+        mockMvc.perform(get("/api/v1/customer/probe"))
+                .andExpect(status().isUnauthorized());
+
+        String rogueToken = mintAccessToken(
+                ROGUE_KEY, CUSTOMER_ISSUER, "cust-sub-1", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+        mockMvc.perform(get("/api/v1/customer/probe")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + rogueToken))
+                .andExpect(status().isUnauthorized());
+
+        String expiredToken = mintAccessToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-1", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().minusSeconds(120)
+        );
+        mockMvc.perform(get("/api/v1/customer/probe")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + expiredToken))
+                .andExpect(status().isUnauthorized());
+
+        String unknownIssuerToken = mintAccessToken(
+                CUSTOMER_KEY, UNKNOWN_ISSUER, "cust-sub-1", "attacker",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+        mockMvc.perform(get("/api/v1/customer/probe")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + unknownIssuerToken))
+                .andExpect(status().isUnauthorized());
+
+        String wrongAudienceToken = mintAccessToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-1", "customer_test",
+                List.of("wrong-api"), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+        mockMvc.perform(get("/api/v1/customer/probe")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + wrongAudienceToken))
+                .andExpect(status().isUnauthorized());
+
+        String idToken = mintIdToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-1", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+        mockMvc.perform(get("/api/v1/customer/probe")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + idToken))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void corsAllowsConfiguredReactOriginAndRejectsOthers() throws Exception {
+        mockMvc.perform(options("/api/v1/auth/signin")
+                        .header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "Authorization,Content-Type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173"));
+
+        mockMvc.perform(options("/api/v1/auth/signin")
+                        .header(HttpHeaders.ORIGIN, "http://evil-origin.example.com")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void platformAdminCanDisableUserInKeycloakAndDatabase() throws Exception {
+        AppUser target = new AppUser();
+        target.setId(101L);
+        target.setKeycloakUserId("kc-cust-101");
+        target.setUsername("new_cust_01");
+        target.setName("New Customer");
+        target.setRealmName("payledger-customer");
+        target.setRole("CUSTOMER");
+        target.setStatus("ACTIVE");
+
+        when(appUserRepository.findById(101L)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByKeycloakUserId("b4c44b18-973d-4f58-bc96-5003e80c7c40"))
+                .thenReturn(Optional.of(target));
+        when(appUserRepository.save(any(AppUser.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        String adminToken = mintAccessToken(
+                STAFF_KEY, STAFF_ISSUER, "staff-admin-1", "admin_test",
+                List.of(API_AUDIENCE), List.of("PLATFORM_ADMIN"), Instant.now().plusSeconds(300)
+        );
+
+        mockMvc.perform(post("/api/v1/admin/users/101/disable")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(101))
+                .andExpect(jsonPath("$.status").value("FROZEN"))
+                .andExpect(jsonPath("$.keycloakEnabled").value(false));
+
+        mockMvc.perform(post("/api/v1/admin/users/b4c44b18-973d-4f58-bc96-5003e80c7c40/disable")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "status": "CLOSED"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(101))
+                .andExpect(jsonPath("$.status").value("CLOSED"))
+                .andExpect(jsonPath("$.keycloakEnabled").value(false));
+
+        verify(keycloakAdminService, times(2)).setUserEnabled("payledger-customer", "kc-cust-101", false);
+        verify(appUserRepository, times(2)).save(target);
+    }
+
+    @Test
+    void customerCannotDisableUserAndUnknownOrSelfFails() throws Exception {
+        String customerToken = mintAccessToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-1", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+
+        mockMvc.perform(post("/api/v1/admin/users/101/disable")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(status().isForbidden());
+
+        String adminToken = mintAccessToken(
+                STAFF_KEY, STAFF_ISSUER, "staff-admin-1", "admin_test",
+                List.of(API_AUDIENCE), List.of("PLATFORM_ADMIN"), Instant.now().plusSeconds(300)
+        );
+
+        when(appUserRepository.findById(999L)).thenReturn(Optional.empty());
+        mockMvc.perform(post("/api/v1/admin/users/999/disable")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isNotFound());
+
+        AppUser selfAdmin = new AppUser();
+        selfAdmin.setId(15L);
+        selfAdmin.setKeycloakUserId("staff-admin-1");
+        selfAdmin.setUsername("admin_test");
+        selfAdmin.setName("Admin Test");
+        selfAdmin.setRealmName("payledger-staff");
+        selfAdmin.setRole("PLATFORM_ADMIN");
+        when(appUserRepository.findById(15L)).thenReturn(Optional.of(selfAdmin));
+
+        mockMvc.perform(post("/api/v1/admin/users/15/disable")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isBadRequest());
+    }
+
+    private static RSAKey generateRsaKey(String keyId) {
+        try {
+            return new RSAKeyGenerator(2048).keyID(keyId).generate();
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to generate RSA test key", ex);
+        }
+    }
+
+    private static String mintAccessToken(
+            RSAKey signingKey,
+            String issuer,
+            String subject,
+            String username,
+            List<String> audiences,
+            List<String> realmRoles,
+            Instant expiresAt
+    ) throws Exception {
+        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+                .issuer(issuer)
+                .subject(subject)
+                .audience(audiences)
+                .issueTime(Date.from(Instant.now().minusSeconds(5)))
+                .expirationTime(Date.from(expiresAt))
+                .claim("typ", "Bearer")
+                .claim("preferred_username", username)
+                .claim("email", username + "@payledger.local")
+                .claim("scope", "openid profile email")
+                .claim("realm_access", Map.of("roles", realmRoles))
+                .build();
+
+        return sign(signingKey, claims);
+    }
+
+    private static String mintIdToken(
+            RSAKey signingKey,
+            String issuer,
+            String subject,
+            String username,
+            List<String> audiences,
+            List<String> realmRoles,
+            Instant expiresAt
+    ) throws Exception {
+        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+                .issuer(issuer)
+                .subject(subject)
+                .audience(audiences)
+                .issueTime(Date.from(Instant.now().minusSeconds(5)))
+                .expirationTime(Date.from(expiresAt))
+                .claim("typ", "ID")
+                .claim("at_hash", "dummy-at-hash")
+                .claim("preferred_username", username)
+                .claim("realm_access", Map.of("roles", realmRoles))
+                .build();
+
+        return sign(signingKey, claims);
+    }
+
+    private static String sign(RSAKey signingKey, JWTClaimsSet claims) throws Exception {
+        JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.RS256)
+                .type(JOSEObjectType.JWT)
+                .keyID(signingKey.getKeyID())
+                .build();
+        SignedJWT jwt = new SignedJWT(header, claims);
+        jwt.sign(new RSASSASigner(signingKey));
+        return jwt.serialize();
+    }
+}
