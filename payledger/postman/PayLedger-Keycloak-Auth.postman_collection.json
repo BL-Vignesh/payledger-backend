@@ -247,6 +247,76 @@
           }
         },
         {
+          "name": "Signin Customer by Email Field (email -> 200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('Returns Keycloak accessToken and username', () => {",
+                  "    pm.expect(json.accessToken).to.be.a('string');",
+                  "    pm.expect(json.username).to.eql('customer_test');",
+                  "});",
+                  "pm.collectionVariables.set('accessToken', json.accessToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"customer_test@payledger.local\",\n  \"password\": \"Customer@123\",\n  \"realm\": \"customer\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/signin",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "signin"]
+            }
+          }
+        },
+        {
+          "name": "Signin Customer by Email in Username Field -> 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('Returns Keycloak accessToken and username', () => {",
+                  "    pm.expect(json.accessToken).to.be.a('string');",
+                  "    pm.expect(json.username).to.eql('customer_test');",
+                  "});",
+                  "pm.collectionVariables.set('accessToken', json.accessToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"customer_test@payledger.local\",\n  \"password\": \"Customer@123\",\n  \"realm\": \"customer\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/signin",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "signin"]
+            }
+          }
+        },
+        {
           "name": "Signin Merchant (merchant_test) -> 200",
           "event": [
             {
@@ -302,6 +372,41 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"username\": \"admin_test\",\n  \"password\": \"Admin@123\",\n  \"realm\": \"staff\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/signin",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "signin"]
+            }
+          }
+        },
+        {
+          "name": "Signin Staff by Email (admin_test@payledger.local) -> 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('Realm is payledger-staff and username is admin_test', () => {",
+                  "    pm.expect(json.realm).to.eql('payledger-staff');",
+                  "    pm.expect(json.username).to.eql('admin_test');",
+                  "});",
+                  "pm.collectionVariables.set('accessToken', json.accessToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin_test@payledger.local\",\n  \"password\": \"Admin@123\",\n  \"realm\": \"staff\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/api/v1/auth/signin",

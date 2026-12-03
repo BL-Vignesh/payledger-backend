@@ -149,35 +149,33 @@ public class KeycloakAdminService {
     }
 
     /**
-     * Verifies the user exists and is enabled in the target Keycloak realm, authenticates
-     * their credentials with Keycloak, and returns the issued OIDC token payload.
+     * Verifies the user exists (by username or email) and is enabled in the target Keycloak realm,
+     * authenticates their credentials with Keycloak, and returns the issued OIDC token payload.
      */
-    public SigninResponse authenticateUser(String username, char[] password, String realmSelector) {
+    public SigninResponse authenticateUser(String usernameOrEmail, char[] password, String realmSelector) {
+        String identifier = usernameOrEmail.trim();
         String realm = resolveRealmName(realmSelector);
         String baseUrl = KeycloakSecurityProperties.normalizeIssuer(properties.admin().serverUrl());
         String adminToken = obtainAdminAccessToken(realm);
 
-        List<Map<String, Object>> matchingUsers = restClient.get()
-                .uri(baseUrl + "/admin/realms/{realm}/users?username={username}&exact=true", realm, username)
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                .retrieve()
-                .body(new ParameterizedTypeReference<>() {
-                });
+        Map<String, Object> matchedUser = findKeycloakUserByUsernameOrEmail(baseUrl, adminToken, realm, identifier)
+                .orElseThrow(() -> new BadCredentialsException("Invalid username or password"));
 
-        if (matchingUsers == null || matchingUsers.isEmpty()) {
-            throw new BadCredentialsException("Invalid username or password");
-        }
-        Object enabledFlag = matchingUsers.getFirst().get("enabled");
+        Object enabledFlag = matchedUser.get("enabled");
         if (enabledFlag instanceof Boolean enabled && !enabled) {
             throw new BadCredentialsException("User account is disabled");
         }
+
+        String resolvedUsername = matchedUser.get("username") instanceof String u && StringUtils.hasText(u)
+                ? u
+                : identifier;
 
         KeycloakSecurityProperties.AdminClientProperties admin = properties.admin();
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
         form.add("grant_type", "password");
         form.add("client_id", admin.clientId());
         form.add("client_secret", admin.clientSecret());
-        form.add("username", username);
+        form.add("username", resolvedUsername);
         form.add("password", new String(password));
         form.add("scope", "openid profile email");
 
@@ -198,10 +196,42 @@ public class KeycloakAdminService {
             String tokenType = tokenResponse.get("token_type") instanceof String tt ? tt : "Bearer";
             long expiresIn = tokenResponse.get("expires_in") instanceof Number n ? n.longValue() : 0L;
 
-            return new SigninResponse(accessToken, refreshToken, tokenType, expiresIn, realm, username);
+            return new SigninResponse(accessToken, refreshToken, tokenType, expiresIn, realm, resolvedUsername);
         } catch (HttpClientErrorException.Unauthorized | HttpClientErrorException.BadRequest ex) {
             throw new BadCredentialsException("Invalid username or password", ex);
         }
+    }
+
+    private Optional<Map<String, Object>> findKeycloakUserByUsernameOrEmail(
+            String baseUrl,
+            String adminToken,
+            String realm,
+            String identifier
+    ) {
+        List<Map<String, Object>> byUsername = restClient.get()
+                .uri(baseUrl + "/admin/realms/{realm}/users?username={username}&exact=true", realm, identifier)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {
+                });
+
+        if (byUsername != null && !byUsername.isEmpty()) {
+            return Optional.of(byUsername.getFirst());
+        }
+
+        if (identifier.contains("@")) {
+            List<Map<String, Object>> byEmail = restClient.get()
+                    .uri(baseUrl + "/admin/realms/{realm}/users?email={email}&exact=true", realm, identifier.toLowerCase())
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<>() {
+                    });
+
+            if (byEmail != null && !byEmail.isEmpty()) {
+                return Optional.of(byEmail.getFirst());
+            }
+        }
+        return Optional.empty();
     }
 
     /**

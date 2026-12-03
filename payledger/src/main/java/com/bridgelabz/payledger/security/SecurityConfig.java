@@ -113,6 +113,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/api/v1/auth/signup", "/api/v1/auth/signin", "/api/v1/public/**").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                        .requestMatchers("/v3/api-docs/**", "/v3/api-docs.yaml", "/swagger-ui.html", "/swagger-ui/**").permitAll()
                         .requestMatchers("/api/v1/customer/**").access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_CUSTOMER_AUTHORITY),
                                 AuthorityAuthorizationManager.hasRole("CUSTOMER")

@@ -122,6 +122,20 @@ logging:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%n"
 
 # ---------------------------------------------------------
+# SWAGGER / OPENAPI DOCUMENTATION
+# ---------------------------------------------------------
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:true}
+    path: /v3/api-docs
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:true}
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+    try-it-out-enabled: true
+
+# ---------------------------------------------------------
 # PAYLEDGER SECURITY & CORS CONFIGURATION
 # Never hardcode production secrets; inject via env vars.
 # ---------------------------------------------------------
