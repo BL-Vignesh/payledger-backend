@@ -5,6 +5,11 @@ import com.bridgelabz.payledger.dto.UserStatusResponse;
 import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
 import com.bridgelabz.payledger.service.UserService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
@@ -27,6 +32,8 @@ import java.util.stream.Collectors;
  */
 @RestController
 @RequestMapping("/api/v1/admin/users")
+@Tag(name = "Admin Users", description = "Administrative user management endpoints (requires PLATFORM_ADMIN)")
+@SecurityRequirement(name = "bearerAuth")
 public class UserController {
 
     private final UserService userService;
@@ -46,6 +53,14 @@ public class UserController {
         this.validator = validator;
     }
 
+    @Operation(
+            summary = "Disable user",
+            description = "Disables a user in Keycloak and updates status to FROZEN (default) or CLOSED in PostgreSQL. Accepts numeric app_user ID, Keycloak user UUID, or username.",
+            requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    required = false,
+                    content = @Content(schema = @Schema(implementation = DisableUserRequest.class))
+            )
+    )
     @PostMapping("/{id}/disable")
     public ResponseEntity<UserStatusResponse> disableUser(
             @PathVariable String id,

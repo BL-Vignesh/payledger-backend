@@ -99,16 +99,17 @@ public class AuthService {
 
     @Transactional
     public SigninResponse signin(SigninRequest request) {
-        String username = request.username().trim();
+        String identifier = request.loginIdentifier();
         SigninResponse tokenResponse = keycloakAdminService.authenticateUser(
-                username,
+                identifier,
                 request.password().toCharArray(),
                 request.realm()
         );
 
+        String resolvedUsername = tokenResponse.username();
         AppUser user = appUserRepository
-                .findByUsernameIgnoreCaseAndRealmName(username, tokenResponse.realm())
-                .orElseGet(() -> keycloakAdminService.findRealmUser(tokenResponse.realm(), username)
+                .findByUsernameIgnoreCaseAndRealmName(resolvedUsername, tokenResponse.realm())
+                .orElseGet(() -> keycloakAdminService.findRealmUser(tokenResponse.realm(), resolvedUsername)
                         .map(this::upsertFromKeycloak)
                         .orElse(null));
 

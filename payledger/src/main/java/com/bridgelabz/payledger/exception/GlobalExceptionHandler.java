@@ -70,8 +70,9 @@ public class GlobalExceptionHandler {
             MethodArgumentNotValidException ex,
             HttpServletRequest request
     ) {
-        String details = ex.getBindingResult().getFieldErrors().stream()
-                .map(FieldError::getDefaultMessage)
+        String details = ex.getBindingResult().getAllErrors().stream()
+                .map(err -> err.getDefaultMessage())
+                .filter(msg -> msg != null && !msg.isBlank())
                 .collect(Collectors.joining("; "));
         String message = details.isBlank() ? "Request validation failed" : details;
         return buildError(HttpStatus.BAD_REQUEST, "Bad Request", message, request.getRequestURI());

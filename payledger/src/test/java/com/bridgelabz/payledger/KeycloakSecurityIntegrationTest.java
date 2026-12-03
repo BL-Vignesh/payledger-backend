@@ -231,6 +231,58 @@ class KeycloakSecurityIntegrationTest {
     }
 
     @Test
+    void publicSigninSupportsEmailInEmailOrUsernameFieldAndRequiresIdentifier() throws Exception {
+        when(keycloakAdminService.authenticateUser(
+                eq("customer_test@payledger.local"), any(char[].class), eq("customer")
+        )).thenReturn(new SigninResponse(
+                "mock.email.jwt", "mock.refresh.jwt", "Bearer", 300L, "payledger-customer", "customer_test"
+        ));
+        AppUser existing = new AppUser();
+        existing.setId(2L);
+        existing.setUsername("customer_test");
+        existing.setRealmName("payledger-customer");
+        when(appUserRepository.findByUsernameIgnoreCaseAndRealmName("customer_test", "payledger-customer"))
+                .thenReturn(Optional.of(existing));
+        when(appUserRepository.save(any(AppUser.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        mockMvc.perform(post("/api/v1/auth/signin")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "customer_test@payledger.local",
+                                  "password": "Customer@123",
+                                  "realm": "customer"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("mock.email.jwt"))
+                .andExpect(jsonPath("$.username").value("customer_test"));
+
+        mockMvc.perform(post("/api/v1/auth/signin")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "customer_test@payledger.local",
+                                  "password": "Customer@123",
+                                  "realm": "customer"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("mock.email.jwt"))
+                .andExpect(jsonPath("$.username").value("customer_test"));
+
+        mockMvc.perform(post("/api/v1/auth/signin")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "password": "Customer@123",
+                                  "realm": "customer"
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void publicSigninReturns401WhenUserNotPresentInKeycloak() throws Exception {
         when(keycloakAdminService.authenticateUser(
                 eq("missing_user"), any(char[].class), eq("customer")
@@ -425,6 +477,19 @@ class KeycloakSecurityIntegrationTest {
         mockMvc.perform(post("/api/v1/admin/users/15/disable")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void swaggerOpenApiEndpointsArePubliclyAccessible() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.info.title").value("PayLedger API"))
+                .andExpect(jsonPath("$.paths['/api/v1/auth/signup']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/auth/signin']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/admin/users/{id}/disable']").exists());
+
+        mockMvc.perform(get("/swagger-ui/index.html"))
+                .andExpect(status().isOk());
     }
 
     private static RSAKey generateRsaKey(String keyId) {
