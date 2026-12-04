@@ -1,0 +1,377 @@
+package com.bridgelabz.payledger.service;
+
+import com.bridgelabz.payledger.dto.WalletSummaryResponse;
+import com.bridgelabz.payledger.dto.WalletTopupRequest;
+import com.bridgelabz.payledger.dto.WalletTopupResponse;
+import com.bridgelabz.payledger.dto.WalletTransactionResponse;
+import com.bridgelabz.payledger.entity.Account;
+import com.bridgelabz.payledger.entity.AppUser;
+import com.bridgelabz.payledger.entity.JournalEntry;
+import com.bridgelabz.payledger.entity.PaymentIntent;
+import com.bridgelabz.payledger.entity.Posting;
+import com.bridgelabz.payledger.entity.Tier;
+import com.bridgelabz.payledger.exception.UserNotFoundException;
+import com.bridgelabz.payledger.repository.AccountRepository;
+import com.bridgelabz.payledger.repository.AppUserRepository;
+import com.bridgelabz.payledger.repository.BalanceSnapshotRepository;
+import com.bridgelabz.payledger.repository.JournalEntryRepository;
+import com.bridgelabz.payledger.repository.PaymentIntentRepository;
+import com.bridgelabz.payledger.repository.PostingRepository;
+import com.bridgelabz.payledger.repository.TierRepository;
+import com.bridgelabz.payledger.security.CurrentUser;
+import com.bridgelabz.payledger.security.KeycloakRealm;
+import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Coordinates customer wallet lookups, tier limits, recent ledger transactions,
+ * and balanced wallet top-up postings.
+ */
+@Service
+public class WalletLedgerService {
+
+    private static final String PLATFORM_CLEARING_ACCOUNT_NO = "PLT-1200";
+
+    private final AppUserRepository appUserRepository;
+    private final TierRepository tierRepository;
+    private final AccountRepository accountRepository;
+    private final BalanceSnapshotRepository balanceSnapshotRepository;
+    private final JournalEntryRepository journalEntryRepository;
+    private final PostingRepository postingRepository;
+    private final PaymentIntentRepository paymentIntentRepository;
+    private final KeycloakSecurityProperties securityProperties;
+
+    public WalletLedgerService(
+            AppUserRepository appUserRepository,
+            TierRepository tierRepository,
+            AccountRepository accountRepository,
+            BalanceSnapshotRepository balanceSnapshotRepository,
+            JournalEntryRepository journalEntryRepository,
+            PostingRepository postingRepository,
+            PaymentIntentRepository paymentIntentRepository,
+            KeycloakSecurityProperties securityProperties
+    ) {
+        this.appUserRepository = appUserRepository;
+        this.tierRepository = tierRepository;
+        this.accountRepository = accountRepository;
+        this.balanceSnapshotRepository = balanceSnapshotRepository;
+        this.journalEntryRepository = journalEntryRepository;
+        this.postingRepository = postingRepository;
+        this.paymentIntentRepository = paymentIntentRepository;
+        this.securityProperties = securityProperties;
+    }
+
+    @Transactional
+    public WalletSummaryResponse getWalletSummary(CurrentUser currentUser) {
+        AppUser user = resolveAppUser(currentUser);
+        Account wallet = getOrCreateUserWallet(user);
+        return buildWalletSummary(user, wallet);
+    }
+
+    @Transactional
+    public List<WalletTransactionResponse> getRecentTransactions(CurrentUser currentUser, int limit) {
+        AppUser user = resolveAppUser(currentUser);
+        Account wallet = getOrCreateUserWallet(user);
+        int boundedLimit = Math.max(1, Math.min(limit, 50));
+        List<JournalEntry> journals = journalEntryRepository.findRecentByAccountId(wallet.getId(), boundedLimit);
+        List<WalletTransactionResponse> result = new ArrayList<>(journals.size());
+        for (JournalEntry journal : journals) {
+            result.add(toTransactionResponse(journal, wallet));
+        }
+        return result;
+    }
+
+    @Transactional
+    public WalletTopupResponse topupWallet(CurrentUser currentUser, WalletTopupRequest request) {
+        AppUser user = resolveAppUser(currentUser);
+        Account wallet = getOrCreateUserWallet(user);
+        if (!"ACTIVE".equals(wallet.getStatus()) || !"ACTIVE".equals(user.getStatus())) {
+            throw new IllegalStateException("Wallet account is not active");
+        }
+
+        String requestedOrderId = StringUtils.hasText(request.orderId()) ? request.orderId().trim() : null;
+        String requestedPaymentId = StringUtils.hasText(request.paymentId()) ? request.paymentId().trim() : null;
+
+        if (requestedOrderId != null) {
+            Optional<PaymentIntent> byOrder = paymentIntentRepository.findByGatewayOrderId(requestedOrderId);
+            if (byOrder.isPresent()) {
+                PaymentIntent existing = byOrder.get();
+                if (!existing.getUserId().equals(user.getId())) {
+                    throw new IllegalArgumentException("Order does not belong to authenticated user");
+                }
+                if ("CAPTURED".equals(existing.getStatus())) {
+                    JournalEntry journal = existing.getJournalId() != null
+                            ? journalEntryRepository.findById(existing.getJournalId()).orElse(null)
+                            : null;
+                    return new WalletTopupResponse(
+                            buildWalletSummary(user, wallet),
+                            journal != null ? toTransactionResponse(journal, wallet) : null
+                    );
+                }
+                String paymentId = requestedPaymentId != null ? requestedPaymentId : "pay_pl_" + System.currentTimeMillis();
+                CaptureResult captured = captureIntentToLedger(existing, paymentId, "USER", String.valueOf(user.getId()));
+                return new WalletTopupResponse(
+                        buildWalletSummary(user, wallet),
+                        toTransactionResponse(captured.journal(), wallet)
+                );
+            }
+        }
+
+        if (requestedPaymentId != null) {
+            Optional<PaymentIntent> byPayment = paymentIntentRepository.findByGatewayPaymentId(requestedPaymentId);
+            if (byPayment.isPresent()) {
+                PaymentIntent existing = byPayment.get();
+                if (!existing.getUserId().equals(user.getId())) {
+                    throw new IllegalArgumentException("Payment does not belong to authenticated user");
+                }
+                JournalEntry journal = existing.getJournalId() != null
+                        ? journalEntryRepository.findById(existing.getJournalId()).orElse(null)
+                        : null;
+                return new WalletTopupResponse(
+                        buildWalletSummary(user, wallet),
+                        journal != null ? toTransactionResponse(journal, wallet) : null
+                );
+            }
+        }
+
+        long amountPaise = request.amountPaise();
+        WalletSummaryResponse summaryBefore = buildWalletSummary(user, wallet);
+        long remainingMonthly = Math.max(0L, summaryBefore.limits().monthlyLoadLimitPaise() - summaryBefore.limits().monthlyLoadedPaise());
+        long remainingCap = Math.max(0L, summaryBefore.limits().balanceCapPaise() - summaryBefore.ledgerBalancePaise());
+        if (amountPaise > remainingMonthly) {
+            throw new IllegalArgumentException("Amount exceeds remaining monthly load limit");
+        }
+        if (amountPaise > remainingCap) {
+            throw new IllegalArgumentException("Amount exceeds wallet balance cap");
+        }
+
+        String resolvedOrderId = requestedOrderId != null ? requestedOrderId : "order_pl_" + System.currentTimeMillis();
+        String resolvedPaymentId = requestedPaymentId != null ? requestedPaymentId : "pay_pl_" + System.currentTimeMillis();
+
+        PaymentIntent intent = new PaymentIntent();
+        intent.setUserId(user.getId());
+        intent.setWalletAccountId(wallet.getId());
+        intent.setAmount(amountPaise);
+        intent.setCurrency("INR");
+        intent.setGateway("PAYLEDGER");
+        intent.setGatewayOrderId(resolvedOrderId);
+        intent.setStatus("CREATED");
+        intent.setIdempotencyKey(UUID.randomUUID());
+        PaymentIntent savedIntent = paymentIntentRepository.saveAndFlush(intent);
+
+        CaptureResult captured = captureIntentToLedger(savedIntent, resolvedPaymentId, "USER", String.valueOf(user.getId()));
+        return new WalletTopupResponse(
+                buildWalletSummary(user, wallet),
+                toTransactionResponse(captured.journal(), wallet)
+        );
+    }
+
+    private CaptureResult captureIntentToLedger(
+            PaymentIntent intent,
+            String gatewayPaymentId,
+            String actorType,
+            String actorId
+    ) {
+        if ("CAPTURED".equals(intent.getStatus()) && intent.getJournalId() != null) {
+            JournalEntry existingJournal = journalEntryRepository.findById(intent.getJournalId())
+                    .orElseThrow(() -> new IllegalStateException("Captured intent missing journal entry"));
+            return new CaptureResult(existingJournal, true);
+        }
+
+        Account clearing = accountRepository.findByAccountNo(PLATFORM_CLEARING_ACCOUNT_NO)
+                .orElseThrow(() -> new IllegalStateException("Platform clearing account PLT-1200 not found"));
+
+        JournalEntry journal = new JournalEntry();
+        journal.setType("TOPUP");
+        journal.setReferenceType("PAYMENT_INTENT");
+        journal.setReferenceId(String.valueOf(intent.getId()));
+        journal.setActorType(actorType);
+        journal.setActorId(actorId);
+        journal.setMemo("Wallet top-up (" + gatewayPaymentId + ")");
+        JournalEntry savedJournal = journalEntryRepository.saveAndFlush(journal);
+
+        Posting debit = new Posting();
+        debit.setJournalId(savedJournal.getId());
+        debit.setAccountId(clearing.getId());
+        debit.setDirection("DEBIT");
+        debit.setAmount(intent.getAmount());
+
+        Posting credit = new Posting();
+        credit.setJournalId(savedJournal.getId());
+        credit.setAccountId(intent.getWalletAccountId());
+        credit.setDirection("CREDIT");
+        credit.setAmount(intent.getAmount());
+
+        postingRepository.saveAllAndFlush(List.of(debit, credit));
+
+        intent.setStatus("CAPTURED");
+        intent.setGatewayPaymentId(gatewayPaymentId);
+        intent.setJournalId(savedJournal.getId());
+        intent.setFailureReason(null);
+        paymentIntentRepository.saveAndFlush(intent);
+
+        JournalEntry refreshedJournal = journalEntryRepository.findById(savedJournal.getId()).orElse(savedJournal);
+        return new CaptureResult(refreshedJournal, false);
+    }
+
+    private AppUser resolveAppUser(CurrentUser currentUser) {
+        if (StringUtils.hasText(currentUser.subject())) {
+            Optional<AppUser> bySub = appUserRepository.findByKeycloakUserId(currentUser.subject());
+            if (bySub.isPresent()) {
+                return bySub.get();
+            }
+        }
+        String realmName = currentUser.realm() == KeycloakRealm.STAFF
+                ? securityProperties.admin().staffRealm()
+                : securityProperties.admin().customerRealm();
+        if (StringUtils.hasText(currentUser.username())) {
+            Optional<AppUser> byUsername = appUserRepository.findByUsernameIgnoreCaseAndRealmName(
+                    currentUser.username(),
+                    realmName
+            );
+            if (byUsername.isPresent()) {
+                return byUsername.get();
+            }
+        }
+        throw new UserNotFoundException("Authenticated PayLedger user not found in payledger.app_user");
+    }
+
+    private Account getOrCreateUserWallet(AppUser user) {
+        return accountRepository.findByOwnerTypeAndOwnerIdAndType("USER", user.getId(), "USER_WALLET")
+                .orElseGet(() -> {
+                    Account account = new Account();
+                    account.setAccountNo("AC" + (10000L + user.getId()));
+                    account.setOwnerType("USER");
+                    account.setOwnerId(user.getId());
+                    account.setType("USER_WALLET");
+                    account.setName(user.getName());
+                    account.setCurrency("INR");
+                    account.setNormalSide("CREDIT");
+                    account.setAllowNegative(false);
+                    account.setStatus("ACTIVE".equals(user.getStatus()) ? "ACTIVE" : "FROZEN");
+                    return accountRepository.saveAndFlush(account);
+                });
+    }
+
+    private WalletSummaryResponse buildWalletSummary(AppUser user, Account wallet) {
+        String tierCode = StringUtils.hasText(user.getTierCode()) ? user.getTierCode() : "BASIC";
+        Tier tier = tierRepository.findById(tierCode).orElse(null);
+        long balanceCap = tier != null ? tier.getBalanceCap() : 1_000_000L;
+        long monthlyLoadLimit = tier != null ? tier.getMonthlyLoadLimit() : 1_000_000L;
+        long p2pDailyLimit = tier != null ? tier.getP2pDailyLimit() : 0L;
+        int txnCountDaily = tier != null ? tier.getTxnCountDaily() : 10;
+        boolean p2pAllowed = tier != null && Boolean.TRUE.equals(tier.getP2pAllowed());
+        String tierLabel = tier != null ? tier.getName() : ("FULL".equals(tierCode) ? "Full KYC" : "Basic (min KYC)");
+
+        Long rawBalance = balanceSnapshotRepository.findBalanceByAccountId(wallet.getId());
+        long balance = rawBalance != null ? rawBalance : 0L;
+
+        Instant monthStart = LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1).atStartOfDay().toInstant(ZoneOffset.UTC);
+        Instant dayStart = LocalDate.now(ZoneOffset.UTC).atStartOfDay().toInstant(ZoneOffset.UTC);
+
+        Long monthlyTopups = journalEntryRepository.sumTopupsSince(wallet.getId(), monthStart);
+        Long dailyTxnCount = journalEntryRepository.countTxnsSince(wallet.getId(), dayStart);
+
+        return new WalletSummaryResponse(
+                wallet.getAccountNo(),
+                "2100",
+                user.getName(),
+                maskMobile(user.getMobile()),
+                "INR",
+                tierCode,
+                tierLabel,
+                "CLOSED".equals(wallet.getStatus()) ? "SUSPENDED" : wallet.getStatus(),
+                StringUtils.hasText(user.getKycStatus()) ? user.getKycStatus() : "NOT_STARTED",
+                balance,
+                balance,
+                0L,
+                new WalletSummaryResponse.WalletLimitsResponse(
+                        balanceCap,
+                        monthlyLoadLimit,
+                        monthlyTopups != null ? monthlyTopups : 0L,
+                        p2pDailyLimit,
+                        0L,
+                        txnCountDaily,
+                        dailyTxnCount != null ? dailyTxnCount : 0L,
+                        p2pAllowed
+                ),
+                Instant.now()
+        );
+    }
+
+    private WalletTransactionResponse toTransactionResponse(JournalEntry journal, Account wallet) {
+        List<Posting> postings = postingRepository.findByJournalIdOrderByIdAsc(journal.getId());
+        long amountPaise = 0L;
+        String direction = "CREDIT";
+        List<WalletTransactionResponse.JournalLineResponse> lines = new ArrayList<>(postings.size());
+
+        for (Posting p : postings) {
+            Account acct = accountRepository.findById(p.getAccountId()).orElse(null);
+            if (p.getAccountId().equals(wallet.getId())) {
+                amountPaise = p.getAmount();
+                direction = p.getDirection();
+            }
+            lines.add(new WalletTransactionResponse.JournalLineResponse(
+                    acct != null ? acct.getAccountNo() : String.valueOf(p.getAccountId()),
+                    acct != null ? acct.getName() : "Account #" + p.getAccountId(),
+                    acct != null ? acct.getType() : "UNKNOWN",
+                    p.getDirection(),
+                    p.getAmount()
+            ));
+        }
+
+        String journalCode = formatJournalCode(journal);
+        String txType = "TOPUP".equals(journal.getType()) ? "TOPUP" : journal.getType();
+        String counterparty = "TOPUP".equals(journal.getType()) ? "Wallet Top-up" : journal.getReferenceId();
+
+        return new WalletTransactionResponse(
+                "TXN-" + journal.getId(),
+                txType,
+                direction,
+                amountPaise,
+                0L,
+                counterparty,
+                journal.getMemo(),
+                "COMPLETED",
+                journal.getPostedAt(),
+                journal.getReferenceType() + "-" + journal.getReferenceId(),
+                journalCode,
+                List.of(
+                        new WalletTransactionResponse.SagaStepResponse("Payment intent created", "done", journal.getReferenceId()),
+                        new WalletTransactionResponse.SagaStepResponse("Wallet credited", "done", journalCode)
+                ),
+                new WalletTransactionResponse.JournalSummaryResponse(
+                        journalCode,
+                        journal.getType(),
+                        journal.getReferenceId(),
+                        journal.getPostedAt(),
+                        lines
+                )
+        );
+    }
+
+    private static String formatJournalCode(JournalEntry journal) {
+        Long number = journal.getJournalNo() != null ? journal.getJournalNo() : journal.getId();
+        return "JE-" + number;
+    }
+
+    private static String maskMobile(String mobile) {
+        if (!StringUtils.hasText(mobile) || mobile.length() < 5) {
+            return "Not set";
+        }
+        return mobile.substring(0, 2) + "•••••" + mobile.substring(mobile.length() - 3);
+    }
+
+    private record CaptureResult(JournalEntry journal, boolean idempotentReplay) {
+    }
+}

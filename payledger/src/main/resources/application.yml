@@ -29,6 +29,7 @@ spring:
       pool-name: PayLedgerHikariPool
       maximum-pool-size: ${DB_POOL_MAX_SIZE:10}
       minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-init-sql: SET search_path TO payledger, public
       connection-timeout: 30000
       idle-timeout: 600000
       max-lifetime: 1800000
