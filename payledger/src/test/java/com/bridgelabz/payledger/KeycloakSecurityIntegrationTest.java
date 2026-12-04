@@ -1,8 +1,18 @@
 package com.bridgelabz.payledger;
 
 import com.bridgelabz.payledger.dto.SigninResponse;
+import com.bridgelabz.payledger.entity.Account;
 import com.bridgelabz.payledger.entity.AppUser;
+import com.bridgelabz.payledger.entity.JournalEntry;
+import com.bridgelabz.payledger.entity.PaymentIntent;
+import com.bridgelabz.payledger.entity.Tier;
+import com.bridgelabz.payledger.repository.AccountRepository;
 import com.bridgelabz.payledger.repository.AppUserRepository;
+import com.bridgelabz.payledger.repository.BalanceSnapshotRepository;
+import com.bridgelabz.payledger.repository.JournalEntryRepository;
+import com.bridgelabz.payledger.repository.PaymentIntentRepository;
+import com.bridgelabz.payledger.repository.PostingRepository;
+import com.bridgelabz.payledger.repository.TierRepository;
 import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakJwtDecoderFactory;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
@@ -42,6 +52,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -75,6 +86,24 @@ class KeycloakSecurityIntegrationTest {
 
     @MockitoBean
     private AppUserRepository appUserRepository;
+
+    @MockitoBean
+    private TierRepository tierRepository;
+
+    @MockitoBean
+    private AccountRepository accountRepository;
+
+    @MockitoBean
+    private BalanceSnapshotRepository balanceSnapshotRepository;
+
+    @MockitoBean
+    private JournalEntryRepository journalEntryRepository;
+
+    @MockitoBean
+    private PostingRepository postingRepository;
+
+    @MockitoBean
+    private PaymentIntentRepository paymentIntentRepository;
 
     @TestConfiguration
     static class TestSecuritySupportConfig {
@@ -490,6 +519,115 @@ class KeycloakSecurityIntegrationTest {
 
         mockMvc.perform(get("/swagger-ui/index.html"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void walletSummaryTransactionsAndTopupWork() throws Exception {
+        AppUser user = new AppUser();
+        user.setId(2L);
+        user.setKeycloakUserId("cust-sub-2");
+        user.setUsername("customer_test");
+        user.setName("Customer Test");
+        user.setEmail("customer_test@payledger.local");
+        user.setMobile("9876543210");
+        user.setTierCode("FULL");
+        user.setKycStatus("APPROVED");
+        user.setStatus("ACTIVE");
+
+        Account wallet = new Account();
+        wallet.setId(20L);
+        wallet.setAccountNo("AC10002");
+        wallet.setOwnerType("USER");
+        wallet.setOwnerId(2L);
+        wallet.setType("USER_WALLET");
+        wallet.setName("Customer Test");
+        wallet.setStatus("ACTIVE");
+
+        Account clearing = new Account();
+        clearing.setId(2L);
+        clearing.setAccountNo("PLT-1200");
+        clearing.setOwnerType("PLATFORM");
+        clearing.setType("GATEWAY_CLEARING");
+        clearing.setName("Gateway clearing");
+        clearing.setStatus("ACTIVE");
+
+        Tier fullTier = new Tier();
+        fullTier.setCode("FULL");
+        fullTier.setName("Full KYC");
+        fullTier.setBalanceCap(20_000_000L);
+        fullTier.setMonthlyLoadLimit(20_000_000L);
+        fullTier.setP2pDailyLimit(5_000_000L);
+        fullTier.setTxnCountDaily(20);
+        fullTier.setP2pAllowed(true);
+
+        when(appUserRepository.findByKeycloakUserId("cust-sub-2")).thenReturn(Optional.of(user));
+        when(accountRepository.findByOwnerTypeAndOwnerIdAndType("USER", 2L, "USER_WALLET"))
+                .thenReturn(Optional.of(wallet));
+        when(accountRepository.findById(20L)).thenReturn(Optional.of(wallet));
+        when(accountRepository.findByAccountNo("PLT-1200")).thenReturn(Optional.of(clearing));
+        when(tierRepository.findById("FULL")).thenReturn(Optional.of(fullTier));
+        when(balanceSnapshotRepository.findBalanceByAccountId(20L)).thenReturn(0L, 50_000L);
+        when(journalEntryRepository.sumTopupsSince(eq(20L), any())).thenReturn(0L);
+        when(journalEntryRepository.countTxnsSince(eq(20L), any())).thenReturn(0L);
+        when(journalEntryRepository.findRecentByAccountId(20L, 7)).thenReturn(List.of());
+
+        when(paymentIntentRepository.saveAndFlush(any(PaymentIntent.class))).thenAnswer(inv -> {
+            PaymentIntent pi = inv.getArgument(0);
+            if (pi.getId() == null) {
+                pi.setId(501L);
+            }
+            return pi;
+        });
+        when(paymentIntentRepository.findByGatewayOrderId("order_topup_1")).thenReturn(Optional.empty());
+        when(paymentIntentRepository.findByGatewayPaymentId("pay_topup_1")).thenReturn(Optional.empty());
+        when(journalEntryRepository.saveAndFlush(any(JournalEntry.class))).thenAnswer(inv -> {
+            JournalEntry je = inv.getArgument(0);
+            je.setId(701L);
+            je.setJournalNo(200001L);
+            return je;
+        });
+        when(journalEntryRepository.findById(701L)).thenAnswer(inv -> {
+            JournalEntry je = new JournalEntry();
+            je.setId(701L);
+            je.setJournalNo(200001L);
+            je.setType("TOPUP");
+            je.setReferenceType("PAYMENT_INTENT");
+            je.setReferenceId("501");
+            je.setPostedAt(Instant.now());
+            return Optional.of(je);
+        });
+        when(postingRepository.saveAllAndFlush(anyList())).thenAnswer(inv -> inv.getArgument(0));
+        when(postingRepository.findByJournalIdOrderByIdAsc(701L)).thenReturn(List.of());
+
+        String customerToken = mintAccessToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-2", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+
+        mockMvc.perform(get("/api/v1/wallet")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.walletId").value("AC10002"))
+                .andExpect(jsonPath("$.currency").value("INR"));
+
+        mockMvc.perform(get("/api/v1/wallet/transactions?limit=7")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray());
+
+        mockMvc.perform(post("/api/v1/wallet/topup")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "amountPaise": 50000,
+                                  "orderId": "order_topup_1",
+                                  "paymentId": "pay_topup_1"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.currency").value("INR"))
+                .andExpect(jsonPath("$.transaction.journalId").value("JE-200001"));
     }
 
     private static RSAKey generateRsaKey(String keyId) {

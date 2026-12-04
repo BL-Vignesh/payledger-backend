@@ -1,0 +1,71 @@
+package com.bridgelabz.payledger.controller;
+
+import com.bridgelabz.payledger.dto.WalletSummaryResponse;
+import com.bridgelabz.payledger.dto.WalletTopupRequest;
+import com.bridgelabz.payledger.dto.WalletTopupResponse;
+import com.bridgelabz.payledger.dto.WalletTransactionResponse;
+import com.bridgelabz.payledger.security.CurrentUser;
+import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
+import com.bridgelabz.payledger.service.WalletLedgerService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+/**
+ * Customer wallet balance, limits, and ledger transaction history endpoints.
+ */
+@RestController
+@RequestMapping("/api/v1/wallet")
+@Tag(name = "Wallet", description = "Customer wallet summary and recent transactions")
+@SecurityRequirement(name = "bearerAuth")
+public class WalletController {
+
+    private final WalletLedgerService walletLedgerService;
+    private final KeycloakSecurityProperties securityProperties;
+
+    public WalletController(
+            WalletLedgerService walletLedgerService,
+            KeycloakSecurityProperties securityProperties
+    ) {
+        this.walletLedgerService = walletLedgerService;
+        this.securityProperties = securityProperties;
+    }
+
+    @Operation(summary = "Get wallet summary", description = "Returns current wallet balance, tier limits, and status for the authenticated user.")
+    @GetMapping
+    public ResponseEntity<WalletSummaryResponse> getWallet(Authentication authentication) {
+        CurrentUser user = CurrentUser.from(authentication, securityProperties);
+        return ResponseEntity.ok(walletLedgerService.getWalletSummary(user));
+    }
+
+    @Operation(summary = "Get recent wallet transactions", description = "Returns recent posted ledger transactions for the authenticated user's wallet.")
+    @GetMapping("/transactions")
+    public ResponseEntity<List<WalletTransactionResponse>> getTransactions(
+            @RequestParam(defaultValue = "7") int limit,
+            Authentication authentication
+    ) {
+        CurrentUser user = CurrentUser.from(authentication, securityProperties);
+        return ResponseEntity.ok(walletLedgerService.getRecentTransactions(user, limit));
+    }
+
+    @Operation(summary = "Top up wallet (Razorpay test mode)", description = "Captures a Razorpay test-mode top-up into the wallet ledger and returns updated summary and transaction.")
+    @PostMapping("/topup")
+    public ResponseEntity<WalletTopupResponse> topup(
+            @Valid @RequestBody WalletTopupRequest request,
+            Authentication authentication
+    ) {
+        CurrentUser user = CurrentUser.from(authentication, securityProperties);
+        return ResponseEntity.ok(walletLedgerService.topupWallet(user, request));
+    }
+}

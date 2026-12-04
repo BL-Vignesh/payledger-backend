@@ -152,3 +152,7 @@ ALTER TABLE app_user
 
 CREATE INDEX IF NOT EXISTS idx_app_user_realm_username
     ON app_user (realm_name, username);
+
+ALTER TABLE payment_intent
+    DROP CONSTRAINT IF EXISTS payment_intent_amount_check,
+    ADD CONSTRAINT payment_intent_amount_check CHECK (amount >= 1000);

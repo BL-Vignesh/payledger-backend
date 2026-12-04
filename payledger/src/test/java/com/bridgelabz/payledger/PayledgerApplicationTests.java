@@ -1,6 +1,12 @@
 package com.bridgelabz.payledger;
 
+import com.bridgelabz.payledger.repository.AccountRepository;
 import com.bridgelabz.payledger.repository.AppUserRepository;
+import com.bridgelabz.payledger.repository.BalanceSnapshotRepository;
+import com.bridgelabz.payledger.repository.JournalEntryRepository;
+import com.bridgelabz.payledger.repository.PaymentIntentRepository;
+import com.bridgelabz.payledger.repository.PostingRepository;
+import com.bridgelabz.payledger.repository.TierRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -12,6 +18,24 @@ class PayledgerApplicationTests {
 
 	@MockitoBean
 	AppUserRepository appUserRepository;
+
+	@MockitoBean
+	TierRepository tierRepository;
+
+	@MockitoBean
+	AccountRepository accountRepository;
+
+	@MockitoBean
+	BalanceSnapshotRepository balanceSnapshotRepository;
+
+	@MockitoBean
+	JournalEntryRepository journalEntryRepository;
+
+	@MockitoBean
+	PostingRepository postingRepository;
+
+	@MockitoBean
+	PaymentIntentRepository paymentIntentRepository;
 
 	@Test
 	void contextLoads() {
