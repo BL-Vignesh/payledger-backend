@@ -1,11 +1,18 @@
 package com.bridgelabz.payledger.service;
 
+import com.bridgelabz.payledger.dto.CreateRazorpayOrderRequest;
+import com.bridgelabz.payledger.dto.FailRazorpayPaymentRequest;
+import com.bridgelabz.payledger.dto.RazorpayOrderResponse;
+import com.bridgelabz.payledger.dto.RazorpayWebhookResponse;
+import com.bridgelabz.payledger.dto.VerifyRazorpayPaymentRequest;
+import com.bridgelabz.payledger.dto.VerifyRazorpayPaymentResponse;
 import com.bridgelabz.payledger.dto.WalletSummaryResponse;
 import com.bridgelabz.payledger.dto.WalletTopupRequest;
 import com.bridgelabz.payledger.dto.WalletTopupResponse;
 import com.bridgelabz.payledger.dto.WalletTransactionResponse;
 import com.bridgelabz.payledger.entity.Account;
 import com.bridgelabz.payledger.entity.AppUser;
+import com.bridgelabz.payledger.entity.GatewayWebhookLog;
 import com.bridgelabz.payledger.entity.JournalEntry;
 import com.bridgelabz.payledger.entity.PaymentIntent;
 import com.bridgelabz.payledger.entity.Posting;
@@ -14,6 +21,7 @@ import com.bridgelabz.payledger.exception.UserNotFoundException;
 import com.bridgelabz.payledger.repository.AccountRepository;
 import com.bridgelabz.payledger.repository.AppUserRepository;
 import com.bridgelabz.payledger.repository.BalanceSnapshotRepository;
+import com.bridgelabz.payledger.repository.GatewayWebhookLogRepository;
 import com.bridgelabz.payledger.repository.JournalEntryRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
@@ -24,18 +32,24 @@ import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Coordinates customer wallet lookups, tier limits, recent ledger transactions,
- * and balanced wallet top-up postings.
+ * Coordinates user wallet lookups, Razorpay Test Mode order creation, HMAC verification,
+ * balanced ledger top-up posting, and idempotent webhook auditing.
  */
 @Service
 public class WalletLedgerService {
@@ -49,7 +63,10 @@ public class WalletLedgerService {
     private final JournalEntryRepository journalEntryRepository;
     private final PostingRepository postingRepository;
     private final PaymentIntentRepository paymentIntentRepository;
+    private final GatewayWebhookLogRepository webhookLogRepository;
+    private final RazorpayGatewayService razorpayGatewayService;
     private final KeycloakSecurityProperties securityProperties;
+    private final ObjectMapper objectMapper;
 
     public WalletLedgerService(
             AppUserRepository appUserRepository,
@@ -59,7 +76,10 @@ public class WalletLedgerService {
             JournalEntryRepository journalEntryRepository,
             PostingRepository postingRepository,
             PaymentIntentRepository paymentIntentRepository,
-            KeycloakSecurityProperties securityProperties
+            GatewayWebhookLogRepository webhookLogRepository,
+            RazorpayGatewayService razorpayGatewayService,
+            KeycloakSecurityProperties securityProperties,
+            ObjectMapper objectMapper
     ) {
         this.appUserRepository = appUserRepository;
         this.tierRepository = tierRepository;
@@ -68,7 +88,10 @@ public class WalletLedgerService {
         this.journalEntryRepository = journalEntryRepository;
         this.postingRepository = postingRepository;
         this.paymentIntentRepository = paymentIntentRepository;
+        this.webhookLogRepository = webhookLogRepository;
+        this.razorpayGatewayService = razorpayGatewayService;
         this.securityProperties = securityProperties;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional
@@ -118,7 +141,7 @@ public class WalletLedgerService {
                             journal != null ? toTransactionResponse(journal, wallet) : null
                     );
                 }
-                String paymentId = requestedPaymentId != null ? requestedPaymentId : "pay_pl_" + System.currentTimeMillis();
+                String paymentId = requestedPaymentId != null ? requestedPaymentId : "pay_test_" + System.currentTimeMillis();
                 CaptureResult captured = captureIntentToLedger(existing, paymentId, "USER", String.valueOf(user.getId()));
                 return new WalletTopupResponse(
                         buildWalletSummary(user, wallet),
@@ -155,15 +178,24 @@ public class WalletLedgerService {
             throw new IllegalArgumentException("Amount exceeds wallet balance cap");
         }
 
-        String resolvedOrderId = requestedOrderId != null ? requestedOrderId : "order_pl_" + System.currentTimeMillis();
-        String resolvedPaymentId = requestedPaymentId != null ? requestedPaymentId : "pay_pl_" + System.currentTimeMillis();
+        String resolvedOrderId = requestedOrderId;
+        if (resolvedOrderId == null) {
+            String receipt = "pl_topup_" + user.getId() + "_" + System.currentTimeMillis();
+            resolvedOrderId = razorpayGatewayService.createOrder(
+                    amountPaise,
+                    "INR",
+                    receipt,
+                    Map.of("userId", String.valueOf(user.getId()), "flow", "wallet_topup")
+            ).orderId();
+        }
+        String resolvedPaymentId = requestedPaymentId != null ? requestedPaymentId : "pay_test_" + System.currentTimeMillis();
 
         PaymentIntent intent = new PaymentIntent();
         intent.setUserId(user.getId());
         intent.setWalletAccountId(wallet.getId());
         intent.setAmount(amountPaise);
         intent.setCurrency("INR");
-        intent.setGateway("PAYLEDGER");
+        intent.setGateway("RAZORPAY");
         intent.setGatewayOrderId(resolvedOrderId);
         intent.setStatus("CREATED");
         intent.setIdempotencyKey(UUID.randomUUID());
@@ -173,6 +205,239 @@ public class WalletLedgerService {
         return new WalletTopupResponse(
                 buildWalletSummary(user, wallet),
                 toTransactionResponse(captured.journal(), wallet)
+        );
+    }
+
+    @Transactional
+    public RazorpayOrderResponse createRazorpayOrder(CurrentUser currentUser, CreateRazorpayOrderRequest request) {
+        AppUser user = resolveAppUser(currentUser);
+        Account wallet = getOrCreateUserWallet(user);
+        if (!"ACTIVE".equals(wallet.getStatus()) || !"ACTIVE".equals(user.getStatus())) {
+            throw new IllegalStateException("Wallet account is not active");
+        }
+
+        UUID idempotencyKey = request.idempotencyKey() != null ? request.idempotencyKey() : UUID.randomUUID();
+        Optional<PaymentIntent> existingByKey = paymentIntentRepository.findByIdempotencyKey(idempotencyKey);
+        if (existingByKey.isPresent()) {
+            PaymentIntent existing = existingByKey.get();
+            if (!existing.getUserId().equals(user.getId())) {
+                throw new IllegalArgumentException("Idempotency key belongs to another user");
+            }
+            return toOrderResponse(existing, user);
+        }
+
+        long amountPaise = request.amountPaise();
+        WalletSummaryResponse summary = buildWalletSummary(user, wallet);
+        long remainingMonthly = Math.max(0L, summary.limits().monthlyLoadLimitPaise() - summary.limits().monthlyLoadedPaise());
+        long remainingCap = Math.max(0L, summary.limits().balanceCapPaise() - summary.ledgerBalancePaise());
+        if (amountPaise > remainingMonthly) {
+            throw new IllegalArgumentException("Amount exceeds remaining monthly load limit");
+        }
+        if (amountPaise > remainingCap) {
+            throw new IllegalArgumentException("Amount exceeds wallet balance cap");
+        }
+
+        String receipt = "pl_rcpt_" + user.getId() + "_" + System.currentTimeMillis();
+        RazorpayGatewayService.RazorpayGatewayOrder order = razorpayGatewayService.createOrder(
+                amountPaise,
+                "INR",
+                receipt,
+                Map.of(
+                        "userId", String.valueOf(user.getId()),
+                        "walletAccountId", String.valueOf(wallet.getId()),
+                        "username", user.getUsername() != null ? user.getUsername() : String.valueOf(user.getId())
+                )
+        );
+
+        PaymentIntent intent = new PaymentIntent();
+        intent.setUserId(user.getId());
+        intent.setWalletAccountId(wallet.getId());
+        intent.setAmount(amountPaise);
+        intent.setCurrency("INR");
+        intent.setGateway("RAZORPAY");
+        intent.setGatewayOrderId(order.orderId());
+        intent.setStatus("CREATED");
+        intent.setIdempotencyKey(idempotencyKey);
+
+        PaymentIntent saved = paymentIntentRepository.saveAndFlush(intent);
+        return toOrderResponse(saved, user);
+    }
+
+    @Transactional
+    public VerifyRazorpayPaymentResponse verifyAndCapturePayment(
+            CurrentUser currentUser,
+            VerifyRazorpayPaymentRequest request
+    ) {
+        AppUser user = resolveAppUser(currentUser);
+        PaymentIntent intent = paymentIntentRepository.findByGatewayOrderId(request.razorpayOrderId().trim())
+                .orElseThrow(() -> new IllegalArgumentException("Payment intent not found for order: " + request.razorpayOrderId()));
+
+        if (!intent.getUserId().equals(user.getId())) {
+            throw new IllegalArgumentException("Order does not belong to authenticated user");
+        }
+
+        if ("CAPTURED".equals(intent.getStatus())) {
+            Account wallet = accountRepository.findById(intent.getWalletAccountId())
+                    .orElseGet(() -> getOrCreateUserWallet(user));
+            JournalEntry journal = intent.getJournalId() != null
+                    ? journalEntryRepository.findById(intent.getJournalId()).orElse(null)
+                    : null;
+            return new VerifyRazorpayPaymentResponse(
+                    intent.getId(),
+                    intent.getGatewayOrderId(),
+                    intent.getGatewayPaymentId(),
+                    intent.getStatus(),
+                    journal != null ? formatJournalCode(journal) : null,
+                    true,
+                    buildWalletSummary(user, wallet),
+                    journal != null ? toTransactionResponse(journal, wallet) : null
+            );
+        }
+
+        boolean validSignature = razorpayGatewayService.verifyPaymentSignature(
+                request.razorpayOrderId(),
+                request.razorpayPaymentId(),
+                request.razorpaySignature()
+        );
+        if (!validSignature) {
+            throw new IllegalArgumentException("Invalid Razorpay payment signature");
+        }
+
+        razorpayGatewayService.ensurePaymentCaptured(
+                request.razorpayPaymentId().trim(),
+                intent.getAmount(),
+                intent.getCurrency()
+        );
+
+        CaptureResult captured = captureIntentToLedger(
+                intent,
+                request.razorpayPaymentId().trim(),
+                "USER",
+                String.valueOf(user.getId())
+        );
+
+        Account wallet = accountRepository.findById(intent.getWalletAccountId())
+                .orElseGet(() -> getOrCreateUserWallet(user));
+
+        return new VerifyRazorpayPaymentResponse(
+                intent.getId(),
+                intent.getGatewayOrderId(),
+                intent.getGatewayPaymentId(),
+                intent.getStatus(),
+                formatJournalCode(captured.journal()),
+                captured.idempotentReplay(),
+                buildWalletSummary(user, wallet),
+                toTransactionResponse(captured.journal(), wallet)
+        );
+    }
+
+    @Transactional
+    public void recordFailedPayment(CurrentUser currentUser, FailRazorpayPaymentRequest request) {
+        AppUser user = resolveAppUser(currentUser);
+        PaymentIntent intent = paymentIntentRepository.findByGatewayOrderId(request.razorpayOrderId().trim())
+                .orElseThrow(() -> new IllegalArgumentException("Payment intent not found for order: " + request.razorpayOrderId()));
+
+        if (!intent.getUserId().equals(user.getId())) {
+            throw new IllegalArgumentException("Order does not belong to authenticated user");
+        }
+        if ("CAPTURED".equals(intent.getStatus())) {
+            return;
+        }
+        intent.setStatus("FAILED");
+        intent.setFailureReason(StringUtils.hasText(request.reason()) ? request.reason().trim() : "Payment failed or cancelled at Razorpay Checkout");
+        paymentIntentRepository.save(intent);
+    }
+
+    @Transactional
+    public RazorpayWebhookResponse handleWebhook(String rawBody, String signature, String eventIdHeader) {
+        boolean signatureOk = razorpayGatewayService.verifyWebhookSignature(rawBody, signature);
+        String eventType = "unknown";
+        String eventId = StringUtils.hasText(eventIdHeader) ? eventIdHeader.trim() : null;
+        String orderId = null;
+        String paymentId = null;
+
+        try {
+            JsonNode root = objectMapper.readTree(rawBody);
+            if (root.hasNonNull("event")) {
+                eventType = root.get("event").asString();
+            }
+            if (!StringUtils.hasText(eventId) && root.hasNonNull("id")) {
+                eventId = root.get("id").asString();
+            }
+            JsonNode paymentEntity = root.path("payload").path("payment").path("entity");
+            if (!paymentEntity.isMissingNode()) {
+                orderId = paymentEntity.path("order_id").asString(null);
+                paymentId = paymentEntity.path("id").asString(null);
+            }
+        } catch (Exception ignored) {
+            // Keep rawBody audit even if JSON parsing fails.
+        }
+
+        if (!StringUtils.hasText(eventId)) {
+            eventId = "sha256_" + sha256Short(rawBody);
+        }
+
+        Optional<GatewayWebhookLog> existingLog = webhookLogRepository.findByGatewayAndGatewayEventId("RAZORPAY", eventId);
+        if (existingLog.isPresent()) {
+            return new RazorpayWebhookResponse(
+                    eventId,
+                    eventType,
+                    signatureOk,
+                    true,
+                    "DUPLICATE_IGNORED",
+                    "Webhook " + eventId + " already processed. Ignored; wallet not credited again."
+            );
+        }
+
+        PaymentIntent intent = StringUtils.hasText(orderId)
+                ? paymentIntentRepository.findByGatewayOrderId(orderId).orElse(null)
+                : null;
+
+        GatewayWebhookLog log = new GatewayWebhookLog();
+        log.setGateway("RAZORPAY");
+        log.setGatewayEventId(eventId);
+        log.setEventType(eventType);
+        log.setPaymentIntentId(intent != null ? intent.getId() : null);
+        log.setPayload(isValidJson(rawBody) ? rawBody : "{}");
+        log.setRawBody(rawBody);
+        log.setSignatureOk(signatureOk);
+        log.setProcessedAt(Instant.now());
+
+        if (!signatureOk) {
+            log.setProcessResult("INVALID_SIGNATURE");
+            webhookLogRepository.save(log);
+            return new RazorpayWebhookResponse(
+                    eventId,
+                    eventType,
+                    false,
+                    false,
+                    "INVALID_SIGNATURE",
+                    "Razorpay webhook signature verification failed"
+            );
+        }
+
+        if (("payment.captured".equals(eventType) || "order.paid".equals(eventType))
+                && intent != null
+                && StringUtils.hasText(paymentId)) {
+            CaptureResult capture = captureIntentToLedger(intent, paymentId, "GATEWAY", "RAZORPAY");
+            log.setProcessResult(capture.idempotentReplay() ? "ALREADY_CAPTURED" : "CAPTURED");
+        } else if ("payment.failed".equals(eventType) && intent != null && !"CAPTURED".equals(intent.getStatus())) {
+            intent.setStatus("FAILED");
+            intent.setFailureReason("Gateway reported payment.failed webhook");
+            paymentIntentRepository.save(intent);
+            log.setProcessResult("MARKED_FAILED");
+        } else {
+            log.setProcessResult("RECORDED");
+        }
+
+        webhookLogRepository.save(log);
+        return new RazorpayWebhookResponse(
+                eventId,
+                eventType,
+                true,
+                false,
+                log.getProcessResult(),
+                "Razorpay webhook processed (" + log.getProcessResult() + ")"
         );
     }
 
@@ -197,7 +462,7 @@ public class WalletLedgerService {
         journal.setReferenceId(String.valueOf(intent.getId()));
         journal.setActorType(actorType);
         journal.setActorId(actorId);
-        journal.setMemo("Wallet top-up (" + gatewayPaymentId + ")");
+        journal.setMemo("Razorpay test top-up (" + gatewayPaymentId + ")");
         JournalEntry savedJournal = journalEntryRepository.saveAndFlush(journal);
 
         Posting debit = new Posting();
@@ -332,7 +597,7 @@ public class WalletLedgerService {
 
         String journalCode = formatJournalCode(journal);
         String txType = "TOPUP".equals(journal.getType()) ? "TOPUP" : journal.getType();
-        String counterparty = "TOPUP".equals(journal.getType()) ? "Wallet Top-up" : journal.getReferenceId();
+        String counterparty = "TOPUP".equals(journal.getType()) ? "Razorpay (Test Mode)" : journal.getReferenceId();
 
         return new WalletTransactionResponse(
                 "TXN-" + journal.getId(),
@@ -348,6 +613,7 @@ public class WalletLedgerService {
                 journalCode,
                 List.of(
                         new WalletTransactionResponse.SagaStepResponse("Payment intent created", "done", journal.getReferenceId()),
+                        new WalletTransactionResponse.SagaStepResponse("Razorpay signature verified", "done", "HMAC-SHA256 OK"),
                         new WalletTransactionResponse.SagaStepResponse("Wallet credited", "done", journalCode)
                 ),
                 new WalletTransactionResponse.JournalSummaryResponse(
@@ -357,6 +623,21 @@ public class WalletLedgerService {
                         journal.getPostedAt(),
                         lines
                 )
+        );
+    }
+
+    private RazorpayOrderResponse toOrderResponse(PaymentIntent intent, AppUser user) {
+        return new RazorpayOrderResponse(
+                intent.getId(),
+                intent.getGatewayOrderId(),
+                intent.getAmount(),
+                intent.getCurrency(),
+                razorpayGatewayService.keyId(),
+                intent.getStatus(),
+                intent.getIdempotencyKey(),
+                user.getName(),
+                user.getEmail(),
+                user.getMobile()
         );
     }
 
@@ -370,6 +651,24 @@ public class WalletLedgerService {
             return "Not set";
         }
         return mobile.substring(0, 2) + "•••••" + mobile.substring(mobile.length() - 3);
+    }
+
+    private static String sha256Short(String text) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest).substring(0, 24);
+        } catch (Exception ex) {
+            return UUID.randomUUID().toString();
+        }
+    }
+
+    private boolean isValidJson(String rawBody) {
+        try {
+            objectMapper.readTree(rawBody);
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     private record CaptureResult(JournalEntry journal, boolean idempotentReplay) {

@@ -3,6 +3,7 @@ package com.bridgelabz.payledger;
 import com.bridgelabz.payledger.repository.AccountRepository;
 import com.bridgelabz.payledger.repository.AppUserRepository;
 import com.bridgelabz.payledger.repository.BalanceSnapshotRepository;
+import com.bridgelabz.payledger.repository.GatewayWebhookLogRepository;
 import com.bridgelabz.payledger.repository.JournalEntryRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
@@ -36,6 +37,9 @@ class PayledgerApplicationTests {
 
 	@MockitoBean
 	PaymentIntentRepository paymentIntentRepository;
+
+	@MockitoBean
+	GatewayWebhookLogRepository gatewayWebhookLogRepository;
 
 	@Test
 	void contextLoads() {

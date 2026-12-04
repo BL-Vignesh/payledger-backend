@@ -3,12 +3,14 @@ package com.bridgelabz.payledger;
 import com.bridgelabz.payledger.dto.SigninResponse;
 import com.bridgelabz.payledger.entity.Account;
 import com.bridgelabz.payledger.entity.AppUser;
+import com.bridgelabz.payledger.entity.GatewayWebhookLog;
 import com.bridgelabz.payledger.entity.JournalEntry;
 import com.bridgelabz.payledger.entity.PaymentIntent;
 import com.bridgelabz.payledger.entity.Tier;
 import com.bridgelabz.payledger.repository.AccountRepository;
 import com.bridgelabz.payledger.repository.AppUserRepository;
 import com.bridgelabz.payledger.repository.BalanceSnapshotRepository;
+import com.bridgelabz.payledger.repository.GatewayWebhookLogRepository;
 import com.bridgelabz.payledger.repository.JournalEntryRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
@@ -17,6 +19,7 @@ import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakJwtDecoderFactory;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
 import com.bridgelabz.payledger.service.KeycloakAdminService;
+import com.bridgelabz.payledger.service.RazorpayGatewayService;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -41,6 +44,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -54,6 +58,8 @@ import java.util.Optional;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -104,6 +110,12 @@ class KeycloakSecurityIntegrationTest {
 
     @MockitoBean
     private PaymentIntentRepository paymentIntentRepository;
+
+    @MockitoBean
+    private GatewayWebhookLogRepository gatewayWebhookLogRepository;
+
+    @MockitoSpyBean
+    private RazorpayGatewayService razorpayGatewayService;
 
     @TestConfiguration
     static class TestSecuritySupportConfig {
@@ -522,7 +534,7 @@ class KeycloakSecurityIntegrationTest {
     }
 
     @Test
-    void walletSummaryTransactionsAndTopupWork() throws Exception {
+    void razorpayOrderCreationVerificationAndWebhookSecurityWork() throws Exception {
         AppUser user = new AppUser();
         user.setId(2L);
         user.setKeycloakUserId("cust-sub-2");
@@ -566,11 +578,16 @@ class KeycloakSecurityIntegrationTest {
         when(accountRepository.findById(20L)).thenReturn(Optional.of(wallet));
         when(accountRepository.findByAccountNo("PLT-1200")).thenReturn(Optional.of(clearing));
         when(tierRepository.findById("FULL")).thenReturn(Optional.of(fullTier));
-        when(balanceSnapshotRepository.findBalanceByAccountId(20L)).thenReturn(0L, 50_000L);
+        when(balanceSnapshotRepository.findBalanceByAccountId(20L)).thenReturn(0L, 100_000L);
         when(journalEntryRepository.sumTopupsSince(eq(20L), any())).thenReturn(0L);
         when(journalEntryRepository.countTxnsSince(eq(20L), any())).thenReturn(0L);
         when(journalEntryRepository.findRecentByAccountId(20L, 7)).thenReturn(List.of());
 
+        doReturn(new RazorpayGatewayService.RazorpayGatewayOrder("order_test_1", 100_000L, "INR", "created"))
+                .when(razorpayGatewayService)
+                .createOrder(eq(100_000L), eq("INR"), any(), any());
+
+        when(paymentIntentRepository.findByIdempotencyKey(any())).thenReturn(Optional.empty());
         when(paymentIntentRepository.saveAndFlush(any(PaymentIntent.class))).thenAnswer(inv -> {
             PaymentIntent pi = inv.getArgument(0);
             if (pi.getId() == null) {
@@ -578,8 +595,35 @@ class KeycloakSecurityIntegrationTest {
             }
             return pi;
         });
-        when(paymentIntentRepository.findByGatewayOrderId("order_topup_1")).thenReturn(Optional.empty());
-        when(paymentIntentRepository.findByGatewayPaymentId("pay_topup_1")).thenReturn(Optional.empty());
+
+        String customerToken = mintAccessToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-2", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+
+        mockMvc.perform(post("/api/v1/payments/razorpay/orders")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "amountPaise": 100000
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.orderId").value("order_test_1"))
+                .andExpect(jsonPath("$.keyId").value("rzp_test_dummy"))
+                .andExpect(jsonPath("$.amountPaise").value(100000))
+                .andExpect(jsonPath("$.status").value("CREATED"));
+
+        PaymentIntent createdIntent = new PaymentIntent();
+        createdIntent.setId(501L);
+        createdIntent.setUserId(2L);
+        createdIntent.setWalletAccountId(20L);
+        createdIntent.setAmount(100_000L);
+        createdIntent.setGatewayOrderId("order_test_1");
+        createdIntent.setStatus("CREATED");
+
+        when(paymentIntentRepository.findByGatewayOrderId("order_test_1")).thenReturn(Optional.of(createdIntent));
         when(journalEntryRepository.saveAndFlush(any(JournalEntry.class))).thenAnswer(inv -> {
             JournalEntry je = inv.getArgument(0);
             je.setId(701L);
@@ -599,22 +643,60 @@ class KeycloakSecurityIntegrationTest {
         when(postingRepository.saveAllAndFlush(anyList())).thenAnswer(inv -> inv.getArgument(0));
         when(postingRepository.findByJournalIdOrderByIdAsc(701L)).thenReturn(List.of());
 
-        String customerToken = mintAccessToken(
-                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-2", "customer_test",
-                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
-        );
-
-        mockMvc.perform(get("/api/v1/wallet")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+        String validSig = RazorpayGatewayService.hmacSha256Hex("order_test_1|pay_test_1", "dummy_test_secret");
+        doNothing().when(razorpayGatewayService).ensurePaymentCaptured("pay_test_1", 100_000L, "INR");
+        mockMvc.perform(post("/api/v1/payments/razorpay/verify")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "razorpayOrderId": "order_test_1",
+                                  "razorpayPaymentId": "pay_test_1",
+                                  "razorpaySignature": "%s"
+                                }
+                                """.formatted(validSig)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.walletId").value("AC10002"))
-                .andExpect(jsonPath("$.currency").value("INR"));
+                .andExpect(jsonPath("$.status").value("CAPTURED"))
+                .andExpect(jsonPath("$.journalId").value("JE-200001"))
+                .andExpect(jsonPath("$.idempotentReplay").value(false));
 
-        mockMvc.perform(get("/api/v1/wallet/transactions?limit=7")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+        mockMvc.perform(post("/api/v1/payments/razorpay/verify")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "razorpayOrderId": "order_test_1",
+                                  "razorpayPaymentId": "pay_test_1",
+                                  "razorpaySignature": "%s"
+                                }
+                                """.formatted(validSig)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$").isArray());
+                .andExpect(jsonPath("$.idempotentReplay").value(true));
 
+        String webhookBody = "{\"event\":\"payment.captured\",\"payload\":{\"payment\":{\"entity\":{\"id\":\"pay_test_1\",\"order_id\":\"order_test_1\"}}}}";
+        String webhookSig = RazorpayGatewayService.hmacSha256Hex(webhookBody, "dummy_webhook_secret");
+        when(gatewayWebhookLogRepository.findByGatewayAndGatewayEventId("RAZORPAY", "evt_rzp_1"))
+                .thenReturn(Optional.empty());
+        when(gatewayWebhookLogRepository.save(any(GatewayWebhookLog.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        mockMvc.perform(post("/api/v1/webhooks/razorpay")
+                        .header("X-Razorpay-Signature", webhookSig)
+                        .header("X-Razorpay-Event-Id", "evt_rzp_1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(webhookBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.signatureVerified").value(true));
+
+        mockMvc.perform(post("/api/v1/webhooks/razorpay")
+                        .header("X-Razorpay-Signature", "bad-sig")
+                        .header("X-Razorpay-Event-Id", "evt_rzp_bad")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(webhookBody))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.signatureVerified").value(false));
+
+        when(paymentIntentRepository.findByGatewayOrderId("order_topup_1")).thenReturn(Optional.empty());
+        when(paymentIntentRepository.findByGatewayPaymentId("pay_topup_1")).thenReturn(Optional.empty());
         mockMvc.perform(post("/api/v1/wallet/topup")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
                         .contentType(MediaType.APPLICATION_JSON)
