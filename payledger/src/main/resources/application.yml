@@ -154,3 +154,8 @@ app:
         client-secret: ${KEYCLOAK_ADMIN_CLIENT_SECRET:}
   cors:
     allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173}
+  razorpay:
+    base-url: ${RAZORPAY_BASE_URL:https://api.razorpay.com/v1}
+    key-id: ${RAZORPAY_KEY_ID:}
+    key-secret: ${RAZORPAY_KEY_SECRET:}
+    webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}

@@ -26,3 +26,8 @@ app:
         client-secret: test-secret
   cors:
     allowed-origin: http://localhost:5173
+  razorpay:
+    base-url: https://api.razorpay.com/v1
+    key-id: rzp_test_dummy
+    key-secret: dummy_test_secret
+    webhook-secret: dummy_webhook_secret

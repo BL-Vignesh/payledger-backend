@@ -575,6 +575,103 @@
           }
         }
       ]
+    },
+    {
+      "name": "05 - Wallet & Razorpay Test Mode",
+      "item": [
+        {
+          "name": "Get Wallet Summary (Customer Bearer Token) -> 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('Returns INR wallet summary', () => pm.expect(json.currency).to.eql('INR'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/wallet",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "wallet"]
+            }
+          }
+        },
+        {
+          "name": "Create Razorpay Test Order (INR 1000) -> 201",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201 Created', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('Returns Razorpay orderId and test keyId', () => {",
+                  "    pm.expect(json.orderId).to.match(/^order_/);",
+                  "    pm.expect(json.keyId).to.match(/^rzp_test_/);",
+                  "});",
+                  "pm.collectionVariables.set('razorpayOrderId', json.orderId);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amountPaise\": 100000\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payments/razorpay/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "payments", "razorpay", "orders"]
+            }
+          }
+        },
+        {
+          "name": "Get Recent Wallet Transactions -> 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns transaction array', () => pm.expect(pm.response.json()).to.be.an('array'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/wallet/transactions?limit=7",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "wallet", "transactions"],
+              "query": [
+                { "key": "limit", "value": "7" }
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }

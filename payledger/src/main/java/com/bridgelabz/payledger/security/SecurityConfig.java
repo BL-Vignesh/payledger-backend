@@ -1,5 +1,6 @@
 package com.bridgelabz.payledger.security;
 
+import com.bridgelabz.payledger.config.RazorpayProperties;
 import jakarta.servlet.DispatcherType;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -42,7 +43,8 @@ import java.util.Map;
 @EnableMethodSecurity
 @EnableConfigurationProperties({
         KeycloakSecurityProperties.class,
-        CorsProperties.class
+        CorsProperties.class,
+        RazorpayProperties.class
 })
 public class SecurityConfig {
 
@@ -112,9 +114,10 @@ public class SecurityConfig {
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/api/v1/auth/signup", "/api/v1/auth/signin", "/api/v1/public/**").permitAll()
+                        .requestMatchers("/api/v1/webhooks/razorpay").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/v3/api-docs.yaml", "/swagger-ui.html", "/swagger-ui/**").permitAll()
-                        .requestMatchers("/api/v1/wallet/**").access(AuthorizationManagers.allOf(
+                        .requestMatchers("/api/v1/wallet/**", "/api/v1/payments/**").access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_CUSTOMER_AUTHORITY),
                                 AuthorityAuthorizationManager.hasAnyRole("CUSTOMER", "MERCHANT")
                         ))
