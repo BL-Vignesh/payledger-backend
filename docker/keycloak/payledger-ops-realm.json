@@ -1,0 +1,230 @@
+{
+  "realm": "payledger-ops",
+  "displayName": "PayLedger – Operations",
+  "enabled": true,
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "maxFailureWaitSeconds": 900,
+  "minimumQuickLoginWaitSeconds": 60,
+  "waitIncrementSeconds": 60,
+  "quickLoginCheckMilliSeconds": 1000,
+  "maxDeltaTimeSeconds": 43200,
+  "failureFactor": 3,
+  "accessTokenLifespan": 900,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
+  "smtpServer": {
+    "host": "mailpit",
+    "port": "1025",
+    "from": "noreply@payledger.local",
+    "fromDisplayName": "PayLedger Ops",
+    "auth": "false",
+    "ssl": "false",
+    "starttls": "false"
+  },
+  "roles": {
+    "realm": [
+      {
+        "name": "OPS_AGENT",
+        "description": "Maker – reviews KYC documents, recommends approve/reject, raises manual adjustments"
+      },
+      {
+        "name": "OPS_SUPERVISOR",
+        "description": "Checker – approves or rejects KYC recommendations and adjustments; cannot approve own submissions"
+      },
+      {
+        "name": "RISK_ANALYST",
+        "description": "Works the fraud review queue – release, block or escalate held transactions; tunes rules"
+      },
+      {
+        "name": "FINANCE_ANALYST",
+        "description": "Runs and reviews reconciliation, resolves exceptions, views trial balance"
+      },
+      {
+        "name": "PLATFORM_ADMIN",
+        "description": "Manages staff users, tiers and limits, fraud rules, gateway settings. Cannot move money"
+      },
+      {
+        "name": "AUDITOR",
+        "description": "Read-only access to ledger, KYC decisions and audit log"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "payledger-ops-console",
+      "name": "PayLedger Operations Console",
+      "description": "Internal staff SPA – KYC, fraud, reconciliation, ledger",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${OPS_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "protocol": "openid-connect",
+      "redirectUris": [
+        "http://localhost:3001/*",
+        "http://localhost:8080/*"
+      ],
+      "webOrigins": [
+        "http://localhost:3001",
+        "http://localhost:8080"
+      ],
+      "defaultClientScopes": [
+        "openid",
+        "profile",
+        "email",
+        "roles"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "900"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "multivalued": "true",
+            "user.attribute": "foo",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "email",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "email",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "username",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "username",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "preferred_username",
+            "jsonType.label": "String"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "payledger-backend",
+      "name": "PayLedger Backend Resource Server (Ops Realm)",
+      "description": "Confidential client used by the Spring Boot backend to verify staff tokens",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "bearerOnly": true,
+      "protocol": "openid-connect",
+      "attributes": {}
+    }
+  ],
+  "requiredActions": [
+    {
+      "alias": "CONFIGURE_TOTP",
+      "name": "Configure OTP",
+      "enabled": true,
+      "defaultAction": true
+    },
+    {
+      "alias": "UPDATE_PASSWORD",
+      "name": "Update Password",
+      "enabled": true,
+      "defaultAction": false
+    },
+    {
+      "alias": "VERIFY_EMAIL",
+      "name": "Verify Email",
+      "enabled": true,
+      "defaultAction": false
+    }
+  ],
+  "users": [
+    {
+      "username": "neha.iyer",
+      "email": "neha.iyer@payledger.internal",
+      "firstName": "Neha",
+      "lastName": "Iyer",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        { "type": "password", "value": "OpsPass@1234!", "temporary": true }
+      ],
+      "realmRoles": ["OPS_SUPERVISOR"],
+      "requiredActions": ["CONFIGURE_TOTP"]
+    },
+    {
+      "username": "arvind.rao",
+      "email": "arvind.rao@payledger.internal",
+      "firstName": "Arvind",
+      "lastName": "Rao",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        { "type": "password", "value": "OpsPass@1234!", "temporary": true }
+      ],
+      "realmRoles": ["OPS_AGENT"],
+      "requiredActions": ["CONFIGURE_TOTP"]
+    },
+    {
+      "username": "fatima.sheikh",
+      "email": "fatima.sheikh@payledger.internal",
+      "firstName": "Fatima",
+      "lastName": "Sheikh",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        { "type": "password", "value": "OpsPass@1234!", "temporary": true }
+      ],
+      "realmRoles": ["FINANCE_ANALYST"],
+      "requiredActions": ["CONFIGURE_TOTP"]
+    },
+    {
+      "username": "joel.dsouza",
+      "email": "joel.dsouza@payledger.internal",
+      "firstName": "Joel",
+      "lastName": "Dsouza",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        { "type": "password", "value": "OpsPass@1234!", "temporary": true }
+      ],
+      "realmRoles": ["RISK_ANALYST"],
+      "requiredActions": ["CONFIGURE_TOTP"]
+    }
+  ],
+  "passwordPolicy": "length(12) and upperCase(1) and digits(1) and specialChars(1) and notUsername(undefined) and passwordHistory(5)",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyInitialCounter": 0,
+  "otpPolicyDigits": 6,
+  "otpPolicyLookAheadWindow": 1,
+  "otpPolicyPeriod": 30
+}
