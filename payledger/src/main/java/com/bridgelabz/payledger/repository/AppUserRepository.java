@@ -3,6 +3,7 @@ package com.bridgelabz.payledger.repository;
 import com.bridgelabz.payledger.entity.AppUser;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -21,4 +22,6 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
     Optional<AppUser> findByUsernameIgnoreCase(String username);
 
     Optional<AppUser> findByUsernameIgnoreCaseAndRealmName(String username, String realmName);
+
+    List<AppUser> findByRealmNameAndStatusOrderByNameAsc(String realmName, String status);
 }

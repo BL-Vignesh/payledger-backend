@@ -117,7 +117,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/webhooks/razorpay").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/v3/api-docs.yaml", "/swagger-ui.html", "/swagger-ui/**").permitAll()
-                        .requestMatchers("/api/v1/wallet/**", "/api/v1/payments/**").access(AuthorizationManagers.allOf(
+                        .requestMatchers("/api/v1/wallet/**", "/api/v1/payments/**", "/api/v1/transfers/**").access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_CUSTOMER_AUTHORITY),
                                 AuthorityAuthorizationManager.hasAnyRole("CUSTOMER", "MERCHANT")
                         ))
@@ -165,7 +165,17 @@ public class SecurityConfig {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With", "Accept", "Origin"));
+        configuration.setAllowedHeaders(List.of(
+                "Authorization",
+                "Content-Type",
+                "Idempotency-Key",
+                "X-Razorpay-Signature",
+                "X-Razorpay-Event-Id",
+                "X-Requested-With",
+                "Accept",
+                "Origin",
+                "Cache-Control"
+        ));
         configuration.setExposedHeaders(List.of("WWW-Authenticate"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);

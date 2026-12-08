@@ -16,16 +16,21 @@ import com.bridgelabz.payledger.entity.GatewayWebhookLog;
 import com.bridgelabz.payledger.entity.JournalEntry;
 import com.bridgelabz.payledger.entity.PaymentIntent;
 import com.bridgelabz.payledger.entity.Posting;
+import com.bridgelabz.payledger.entity.SagaStepLog;
 import com.bridgelabz.payledger.entity.Tier;
+import com.bridgelabz.payledger.entity.Transfer;
 import com.bridgelabz.payledger.exception.UserNotFoundException;
 import com.bridgelabz.payledger.repository.AccountRepository;
 import com.bridgelabz.payledger.repository.AppUserRepository;
 import com.bridgelabz.payledger.repository.BalanceSnapshotRepository;
 import com.bridgelabz.payledger.repository.GatewayWebhookLogRepository;
+import com.bridgelabz.payledger.repository.HoldRepository;
 import com.bridgelabz.payledger.repository.JournalEntryRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
+import com.bridgelabz.payledger.repository.SagaStepLogRepository;
 import com.bridgelabz.payledger.repository.TierRepository;
+import com.bridgelabz.payledger.repository.TransferRepository;
 import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakRealm;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
@@ -41,15 +46,21 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
- * Coordinates user wallet lookups, Razorpay Test Mode order creation, HMAC verification,
- * balanced ledger top-up posting, and idempotent webhook auditing.
+ * Coordinates user wallet lookups, ledger transaction feeds, KYC/PIN updates,
+ * Razorpay Test Mode order creation, HMAC verification, and idempotent webhook auditing.
  */
 @Service
 public class WalletLedgerService {
@@ -64,6 +75,9 @@ public class WalletLedgerService {
     private final PostingRepository postingRepository;
     private final PaymentIntentRepository paymentIntentRepository;
     private final GatewayWebhookLogRepository webhookLogRepository;
+    private final HoldRepository holdRepository;
+    private final TransferRepository transferRepository;
+    private final SagaStepLogRepository sagaStepLogRepository;
     private final RazorpayGatewayService razorpayGatewayService;
     private final KeycloakSecurityProperties securityProperties;
     private final ObjectMapper objectMapper;
@@ -77,6 +91,9 @@ public class WalletLedgerService {
             PostingRepository postingRepository,
             PaymentIntentRepository paymentIntentRepository,
             GatewayWebhookLogRepository webhookLogRepository,
+            HoldRepository holdRepository,
+            TransferRepository transferRepository,
+            SagaStepLogRepository sagaStepLogRepository,
             RazorpayGatewayService razorpayGatewayService,
             KeycloakSecurityProperties securityProperties,
             ObjectMapper objectMapper
@@ -89,6 +106,9 @@ public class WalletLedgerService {
         this.postingRepository = postingRepository;
         this.paymentIntentRepository = paymentIntentRepository;
         this.webhookLogRepository = webhookLogRepository;
+        this.holdRepository = holdRepository;
+        this.transferRepository = transferRepository;
+        this.sagaStepLogRepository = sagaStepLogRepository;
         this.razorpayGatewayService = razorpayGatewayService;
         this.securityProperties = securityProperties;
         this.objectMapper = objectMapper;
@@ -106,12 +126,118 @@ public class WalletLedgerService {
         AppUser user = resolveAppUser(currentUser);
         Account wallet = getOrCreateUserWallet(user);
         int boundedLimit = Math.max(1, Math.min(limit, 50));
+
         List<JournalEntry> journals = journalEntryRepository.findRecentByAccountId(wallet.getId(), boundedLimit);
-        List<WalletTransactionResponse> result = new ArrayList<>(journals.size());
+        List<Transfer> nonPostedTransfers = transferRepository.findRecentNonPostedByAccountId(wallet.getId(), boundedLimit);
+
+        Set<Long> p2pJournalIds = new HashSet<>();
         for (JournalEntry journal : journals) {
-            result.add(toTransactionResponse(journal, wallet));
+            if ("P2P_TRANSFER".equals(journal.getType()) || "MERCHANT_PAYMENT".equals(journal.getType())) {
+                p2pJournalIds.add(journal.getId());
+            }
         }
-        return result;
+        Map<Long, Transfer> linkedTransfersByJournalId = p2pJournalIds.isEmpty()
+                ? Map.of()
+                : transferRepository.findByJournalIdIn(p2pJournalIds).stream()
+                        .filter(t -> t.getJournalId() != null)
+                        .collect(Collectors.toMap(Transfer::getJournalId, Function.identity(), (left, right) -> left));
+
+        Set<Long> allTransferIds = new HashSet<>();
+        for (Transfer t : linkedTransfersByJournalId.values()) {
+            allTransferIds.add(t.getId());
+        }
+        for (Transfer t : nonPostedTransfers) {
+            allTransferIds.add(t.getId());
+        }
+        Map<Long, List<SagaStepLog>> stepLogsByTransferId = allTransferIds.isEmpty()
+                ? Map.of()
+                : sagaStepLogRepository.findByTransferIdInOrderByIdAsc(allTransferIds).stream()
+                        .collect(Collectors.groupingBy(SagaStepLog::getTransferId));
+
+        Set<Long> allJournalIds = journals.stream().map(JournalEntry::getId).collect(Collectors.toCollection(HashSet::new));
+        Map<Long, List<Posting>> postingsByJournalId = allJournalIds.isEmpty()
+                ? Map.of()
+                : postingRepository.findByJournalIdInOrderByIdAsc(allJournalIds).stream()
+                        .collect(Collectors.groupingBy(Posting::getJournalId));
+
+        Set<Long> accountIds = new HashSet<>();
+        accountIds.add(wallet.getId());
+        for (Transfer t : linkedTransfersByJournalId.values()) {
+            accountIds.add(t.getFromAccountId());
+            accountIds.add(t.getToAccountId());
+        }
+        for (Transfer t : nonPostedTransfers) {
+            accountIds.add(t.getFromAccountId());
+            accountIds.add(t.getToAccountId());
+        }
+        for (List<Posting> journalPostings : postingsByJournalId.values()) {
+            for (Posting posting : journalPostings) {
+                accountIds.add(posting.getAccountId());
+            }
+        }
+        Map<Long, Account> accountsById = new HashMap<>(accountRepository.findAllById(accountIds).stream()
+                .collect(Collectors.toMap(Account::getId, Function.identity(), (left, right) -> left)));
+        accountsById.putIfAbsent(wallet.getId(), wallet);
+
+        List<WalletTransactionResponse> combined = new ArrayList<>(journals.size() + nonPostedTransfers.size());
+        for (JournalEntry journal : journals) {
+            List<Posting> journalPostings = postingsByJournalId.getOrDefault(journal.getId(), List.of());
+            Transfer linkedTransfer = linkedTransfersByJournalId.get(journal.getId());
+            if (linkedTransfer != null) {
+                combined.add(TransactionViewMapper.toTransferTransactionResponse(
+                        linkedTransfer,
+                        wallet,
+                        accountsById,
+                        stepLogsByTransferId.getOrDefault(linkedTransfer.getId(), List.of()),
+                        journal,
+                        journalPostings
+                ));
+            } else {
+                combined.add(TransactionViewMapper.toJournalTransactionResponse(
+                        journal,
+                        wallet,
+                        journalPostings,
+                        accountsById
+                ));
+            }
+        }
+        for (Transfer transfer : nonPostedTransfers) {
+            combined.add(TransactionViewMapper.toTransferTransactionResponse(
+                    transfer,
+                    wallet,
+                    accountsById,
+                    stepLogsByTransferId.getOrDefault(transfer.getId(), List.of()),
+                    null,
+                    List.of()
+            ));
+        }
+
+        combined.sort(Comparator.comparing(WalletTransactionResponse::createdAt).reversed());
+        if (combined.size() > boundedLimit) {
+            return new ArrayList<>(combined.subList(0, boundedLimit));
+        }
+        return combined;
+    }
+
+    @Transactional
+    public WalletSummaryResponse upgradeKycToFull(CurrentUser currentUser) {
+        AppUser user = resolveAppUser(currentUser);
+        if (!"FULL".equals(user.getTierCode()) || !"APPROVED".equals(user.getKycStatus())) {
+            user.setTierCode("FULL");
+            user.setKycStatus("APPROVED");
+            user = appUserRepository.saveAndFlush(user);
+        }
+        Account wallet = getOrCreateUserWallet(user);
+        return buildWalletSummary(user, wallet);
+    }
+
+    @Transactional
+    public WalletSummaryResponse setWalletPin(CurrentUser currentUser, String rawPin) {
+        AppUser user = resolveAppUser(currentUser);
+        user.setPinHash(sha256Hex(rawPin.trim()));
+        user = appUserRepository.saveAndFlush(user);
+        Account wallet = getOrCreateUserWallet(user);
+        return buildWalletSummary(user, wallet);
     }
 
     @Transactional
@@ -287,7 +413,7 @@ public class WalletLedgerService {
                     intent.getGatewayOrderId(),
                     intent.getGatewayPaymentId(),
                     intent.getStatus(),
-                    journal != null ? formatJournalCode(journal) : null,
+                    journal != null ? TransactionViewMapper.formatJournalCode(journal) : null,
                     true,
                     buildWalletSummary(user, wallet),
                     journal != null ? toTransactionResponse(journal, wallet) : null
@@ -324,7 +450,7 @@ public class WalletLedgerService {
                 intent.getGatewayOrderId(),
                 intent.getGatewayPaymentId(),
                 intent.getStatus(),
-                formatJournalCode(captured.journal()),
+                TransactionViewMapper.formatJournalCode(captured.journal()),
                 captured.idempotentReplay(),
                 buildWalletSummary(user, wallet),
                 toTransactionResponse(captured.journal(), wallet)
@@ -489,7 +615,7 @@ public class WalletLedgerService {
         return new CaptureResult(refreshedJournal, false);
     }
 
-    private AppUser resolveAppUser(CurrentUser currentUser) {
+    AppUser resolveAppUser(CurrentUser currentUser) {
         if (StringUtils.hasText(currentUser.subject())) {
             Optional<AppUser> bySub = appUserRepository.findByKeycloakUserId(currentUser.subject());
             if (bySub.isPresent()) {
@@ -511,7 +637,7 @@ public class WalletLedgerService {
         throw new UserNotFoundException("Authenticated PayLedger user not found in payledger.app_user");
     }
 
-    private Account getOrCreateUserWallet(AppUser user) {
+    Account getOrCreateUserWallet(AppUser user) {
         return accountRepository.findByOwnerTypeAndOwnerIdAndType("USER", user.getId(), "USER_WALLET")
                 .orElseGet(() -> {
                     Account account = new Account();
@@ -528,7 +654,7 @@ public class WalletLedgerService {
                 });
     }
 
-    private WalletSummaryResponse buildWalletSummary(AppUser user, Account wallet) {
+    WalletSummaryResponse buildWalletSummary(AppUser user, Account wallet) {
         String tierCode = StringUtils.hasText(user.getTierCode()) ? user.getTierCode() : "BASIC";
         Tier tier = tierRepository.findById(tierCode).orElse(null);
         long balanceCap = tier != null ? tier.getBalanceCap() : 1_000_000L;
@@ -541,10 +667,15 @@ public class WalletLedgerService {
         Long rawBalance = balanceSnapshotRepository.findBalanceByAccountId(wallet.getId());
         long balance = rawBalance != null ? rawBalance : 0L;
 
+        Long rawHeld = holdRepository.sumActiveHeldAmountByAccountId(wallet.getId(), Instant.now());
+        long heldAmount = rawHeld != null ? Math.max(0L, rawHeld) : 0L;
+        long availableBalance = Math.max(0L, balance - heldAmount);
+
         Instant monthStart = LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1).atStartOfDay().toInstant(ZoneOffset.UTC);
         Instant dayStart = LocalDate.now(ZoneOffset.UTC).atStartOfDay().toInstant(ZoneOffset.UTC);
 
         Long monthlyTopups = journalEntryRepository.sumTopupsSince(wallet.getId(), monthStart);
+        Long p2pSentToday = transferRepository.sumP2pSentSince(wallet.getId(), dayStart);
         Long dailyTxnCount = journalEntryRepository.countTxnsSince(wallet.getId(), dayStart);
 
         return new WalletSummaryResponse(
@@ -555,17 +686,17 @@ public class WalletLedgerService {
                 "INR",
                 tierCode,
                 tierLabel,
-                "CLOSED".equals(wallet.getStatus()) ? "SUSPENDED" : wallet.getStatus(),
+                walletStatus(wallet),
                 StringUtils.hasText(user.getKycStatus()) ? user.getKycStatus() : "NOT_STARTED",
+                availableBalance,
                 balance,
-                balance,
-                0L,
+                heldAmount,
                 new WalletSummaryResponse.WalletLimitsResponse(
                         balanceCap,
                         monthlyLoadLimit,
                         monthlyTopups != null ? monthlyTopups : 0L,
                         p2pDailyLimit,
-                        0L,
+                        p2pSentToday != null ? p2pSentToday : 0L,
                         txnCountDaily,
                         dailyTxnCount != null ? dailyTxnCount : 0L,
                         p2pAllowed
@@ -576,54 +707,16 @@ public class WalletLedgerService {
 
     private WalletTransactionResponse toTransactionResponse(JournalEntry journal, Account wallet) {
         List<Posting> postings = postingRepository.findByJournalIdOrderByIdAsc(journal.getId());
-        long amountPaise = 0L;
-        String direction = "CREDIT";
-        List<WalletTransactionResponse.JournalLineResponse> lines = new ArrayList<>(postings.size());
-
+        Set<Long> accountIds = new HashSet<>();
+        accountIds.add(wallet.getId());
         for (Posting p : postings) {
-            Account acct = accountRepository.findById(p.getAccountId()).orElse(null);
-            if (p.getAccountId().equals(wallet.getId())) {
-                amountPaise = p.getAmount();
-                direction = p.getDirection();
-            }
-            lines.add(new WalletTransactionResponse.JournalLineResponse(
-                    acct != null ? acct.getAccountNo() : String.valueOf(p.getAccountId()),
-                    acct != null ? acct.getName() : "Account #" + p.getAccountId(),
-                    acct != null ? acct.getType() : "UNKNOWN",
-                    p.getDirection(),
-                    p.getAmount()
-            ));
+            accountIds.add(p.getAccountId());
         }
+        Map<Long, Account> accountsById = new HashMap<>(accountRepository.findAllById(accountIds).stream()
+                .collect(Collectors.toMap(Account::getId, Function.identity(), (left, right) -> left)));
+        accountsById.putIfAbsent(wallet.getId(), wallet);
 
-        String journalCode = formatJournalCode(journal);
-        String txType = "TOPUP".equals(journal.getType()) ? "TOPUP" : journal.getType();
-        String counterparty = "TOPUP".equals(journal.getType()) ? "Razorpay (Test Mode)" : journal.getReferenceId();
-
-        return new WalletTransactionResponse(
-                "TXN-" + journal.getId(),
-                txType,
-                direction,
-                amountPaise,
-                0L,
-                counterparty,
-                journal.getMemo(),
-                "COMPLETED",
-                journal.getPostedAt(),
-                journal.getReferenceType() + "-" + journal.getReferenceId(),
-                journalCode,
-                List.of(
-                        new WalletTransactionResponse.SagaStepResponse("Payment intent created", "done", journal.getReferenceId()),
-                        new WalletTransactionResponse.SagaStepResponse("Razorpay signature verified", "done", "HMAC-SHA256 OK"),
-                        new WalletTransactionResponse.SagaStepResponse("Wallet credited", "done", journalCode)
-                ),
-                new WalletTransactionResponse.JournalSummaryResponse(
-                        journalCode,
-                        journal.getType(),
-                        journal.getReferenceId(),
-                        journal.getPostedAt(),
-                        lines
-                )
-        );
+        return TransactionViewMapper.toJournalTransactionResponse(journal, wallet, postings, accountsById);
     }
 
     private RazorpayOrderResponse toOrderResponse(PaymentIntent intent, AppUser user) {
@@ -641,22 +734,29 @@ public class WalletLedgerService {
         );
     }
 
-    private static String formatJournalCode(JournalEntry journal) {
-        Long number = journal.getJournalNo() != null ? journal.getJournalNo() : journal.getId();
-        return "JE-" + number;
+    static String walletStatus(Account wallet) {
+        return "CLOSED".equals(wallet.getStatus()) ? "SUSPENDED" : wallet.getStatus();
     }
 
-    private static String maskMobile(String mobile) {
+    static String maskMobile(String mobile) {
         if (!StringUtils.hasText(mobile) || mobile.length() < 5) {
             return "Not set";
         }
         return mobile.substring(0, 2) + "•••••" + mobile.substring(mobile.length() - 3);
     }
 
-    private static String sha256Short(String text) {
+    static String sha256Hex(String text) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest).substring(0, 24);
+            return HexFormat.of().formatHex(digest);
+        } catch (Exception ex) {
+            throw new IllegalStateException("SHA-256 hashing unavailable", ex);
+        }
+    }
+
+    private static String sha256Short(String text) {
+        try {
+            return sha256Hex(text).substring(0, 24);
         } catch (Exception ex) {
             return UUID.randomUUID().toString();
         }

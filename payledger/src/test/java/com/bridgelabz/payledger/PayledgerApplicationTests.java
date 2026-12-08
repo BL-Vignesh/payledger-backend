@@ -3,11 +3,16 @@ package com.bridgelabz.payledger;
 import com.bridgelabz.payledger.repository.AccountRepository;
 import com.bridgelabz.payledger.repository.AppUserRepository;
 import com.bridgelabz.payledger.repository.BalanceSnapshotRepository;
+import com.bridgelabz.payledger.repository.FraudCaseRepository;
 import com.bridgelabz.payledger.repository.GatewayWebhookLogRepository;
+import com.bridgelabz.payledger.repository.HoldRepository;
 import com.bridgelabz.payledger.repository.JournalEntryRepository;
+import com.bridgelabz.payledger.repository.KnownPayeeRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
+import com.bridgelabz.payledger.repository.SagaStepLogRepository;
 import com.bridgelabz.payledger.repository.TierRepository;
+import com.bridgelabz.payledger.repository.TransferRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -40,6 +45,21 @@ class PayledgerApplicationTests {
 
 	@MockitoBean
 	GatewayWebhookLogRepository gatewayWebhookLogRepository;
+
+	@MockitoBean
+	HoldRepository holdRepository;
+
+	@MockitoBean
+	TransferRepository transferRepository;
+
+	@MockitoBean
+	SagaStepLogRepository sagaStepLogRepository;
+
+	@MockitoBean
+	KnownPayeeRepository knownPayeeRepository;
+
+	@MockitoBean
+	FraudCaseRepository fraudCaseRepository;
 
 	@Test
 	void contextLoads() {
