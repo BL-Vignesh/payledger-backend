@@ -3,6 +3,7 @@ package com.bridgelabz.payledger.repository;
 import com.bridgelabz.payledger.entity.Posting;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -11,4 +12,6 @@ import java.util.List;
 public interface PostingRepository extends JpaRepository<Posting, Long> {
 
     List<Posting> findByJournalIdOrderByIdAsc(Long journalId);
+
+    List<Posting> findByJournalIdInOrderByIdAsc(Collection<Long> journalIds);
 }

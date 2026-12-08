@@ -3,18 +3,28 @@ package com.bridgelabz.payledger;
 import com.bridgelabz.payledger.dto.SigninResponse;
 import com.bridgelabz.payledger.entity.Account;
 import com.bridgelabz.payledger.entity.AppUser;
+import com.bridgelabz.payledger.entity.FraudCase;
 import com.bridgelabz.payledger.entity.GatewayWebhookLog;
+import com.bridgelabz.payledger.entity.Hold;
 import com.bridgelabz.payledger.entity.JournalEntry;
+import com.bridgelabz.payledger.entity.KnownPayee;
 import com.bridgelabz.payledger.entity.PaymentIntent;
+import com.bridgelabz.payledger.entity.SagaStepLog;
 import com.bridgelabz.payledger.entity.Tier;
+import com.bridgelabz.payledger.entity.Transfer;
 import com.bridgelabz.payledger.repository.AccountRepository;
 import com.bridgelabz.payledger.repository.AppUserRepository;
 import com.bridgelabz.payledger.repository.BalanceSnapshotRepository;
+import com.bridgelabz.payledger.repository.FraudCaseRepository;
 import com.bridgelabz.payledger.repository.GatewayWebhookLogRepository;
+import com.bridgelabz.payledger.repository.HoldRepository;
 import com.bridgelabz.payledger.repository.JournalEntryRepository;
+import com.bridgelabz.payledger.repository.KnownPayeeRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
+import com.bridgelabz.payledger.repository.SagaStepLogRepository;
 import com.bridgelabz.payledger.repository.TierRepository;
+import com.bridgelabz.payledger.repository.TransferRepository;
 import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakJwtDecoderFactory;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
@@ -113,6 +123,21 @@ class KeycloakSecurityIntegrationTest {
 
     @MockitoBean
     private GatewayWebhookLogRepository gatewayWebhookLogRepository;
+
+    @MockitoBean
+    private HoldRepository holdRepository;
+
+    @MockitoBean
+    private TransferRepository transferRepository;
+
+    @MockitoBean
+    private SagaStepLogRepository sagaStepLogRepository;
+
+    @MockitoBean
+    private KnownPayeeRepository knownPayeeRepository;
+
+    @MockitoBean
+    private FraudCaseRepository fraudCaseRepository;
 
     @MockitoSpyBean
     private RazorpayGatewayService razorpayGatewayService;
@@ -434,6 +459,15 @@ class KeycloakSecurityIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173"));
 
+        mockMvc.perform(options("/api/v1/transfers")
+                        .header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "Authorization,Content-Type,Idempotency-Key"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173"))
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS,
+                        org.hamcrest.Matchers.containsString("Idempotency-Key")));
+
         mockMvc.perform(options("/api/v1/auth/signin")
                         .header(HttpHeaders.ORIGIN, "http://evil-origin.example.com")
                         .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST"))
@@ -527,6 +561,11 @@ class KeycloakSecurityIntegrationTest {
                 .andExpect(jsonPath("$.info.title").value("PayLedger API"))
                 .andExpect(jsonPath("$.paths['/api/v1/auth/signup']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/auth/signin']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/kyc/upgrade']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/pin']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/transfers']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/transfers/recipients']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/admin/users/{id}/disable']").exists());
 
         mockMvc.perform(get("/swagger-ui/index.html"))
@@ -710,6 +749,186 @@ class KeycloakSecurityIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.summary.currency").value("INR"))
                 .andExpect(jsonPath("$.transaction.journalId").value("JE-200001"));
+    }
+
+    @Test
+    void p2pTransferRecipientsSagaIdempotencyAndFraudHoldWork() throws Exception {
+        AppUser sender = new AppUser();
+        sender.setId(2L);
+        sender.setKeycloakUserId("cust-sub-2");
+        sender.setUsername("customer_test");
+        sender.setName("Customer Test");
+        sender.setEmail("customer_test@payledger.local");
+        sender.setMobile("9876543210");
+        sender.setTierCode("FULL");
+        sender.setKycStatus("APPROVED");
+        sender.setStatus("ACTIVE");
+        sender.setRealmName("payledger-customer");
+
+        AppUser recipient = new AppUser();
+        recipient.setId(3L);
+        recipient.setKeycloakUserId("cust-sub-3");
+        recipient.setUsername("merchant_test");
+        recipient.setName("Merchant Test");
+        recipient.setEmail("merchant_test@payledger.local");
+        recipient.setMobile("9876543211");
+        recipient.setTierCode("FULL");
+        recipient.setKycStatus("APPROVED");
+        recipient.setStatus("ACTIVE");
+        recipient.setRealmName("payledger-customer");
+
+        Account senderWallet = new Account();
+        senderWallet.setId(20L);
+        senderWallet.setAccountNo("AC10002");
+        senderWallet.setOwnerType("USER");
+        senderWallet.setOwnerId(2L);
+        senderWallet.setType("USER_WALLET");
+        senderWallet.setName("Customer Test");
+        senderWallet.setStatus("ACTIVE");
+
+        Account receiverWallet = new Account();
+        receiverWallet.setId(30L);
+        receiverWallet.setAccountNo("AC10003");
+        receiverWallet.setOwnerType("USER");
+        receiverWallet.setOwnerId(3L);
+        receiverWallet.setType("USER_WALLET");
+        receiverWallet.setName("Merchant Test");
+        receiverWallet.setStatus("ACTIVE");
+
+        Tier fullTier = new Tier();
+        fullTier.setCode("FULL");
+        fullTier.setName("Full KYC");
+        fullTier.setBalanceCap(20_000_000L);
+        fullTier.setMonthlyLoadLimit(20_000_000L);
+        fullTier.setP2pDailyLimit(5_000_000L);
+        fullTier.setTxnCountDaily(20);
+        fullTier.setP2pAllowed(true);
+
+        when(appUserRepository.findByKeycloakUserId("cust-sub-2")).thenReturn(Optional.of(sender));
+        when(appUserRepository.findById(3L)).thenReturn(Optional.of(recipient));
+        when(appUserRepository.findByRealmNameAndStatusOrderByNameAsc("payledger-customer", "ACTIVE"))
+                .thenReturn(List.of(sender, recipient));
+        when(accountRepository.findByOwnerTypeAndOwnerIdAndType("USER", 2L, "USER_WALLET"))
+                .thenReturn(Optional.of(senderWallet));
+        when(accountRepository.findByOwnerTypeAndOwnerIdAndType("USER", 3L, "USER_WALLET"))
+                .thenReturn(Optional.of(receiverWallet));
+        when(accountRepository.findByOwnerTypeAndOwnerIdInAndType(eq("USER"), any(), eq("USER_WALLET")))
+                .thenReturn(List.of(receiverWallet));
+        when(accountRepository.findAllById(any())).thenReturn(List.of(senderWallet, receiverWallet));
+        when(accountRepository.findById(20L)).thenReturn(Optional.of(senderWallet));
+        when(accountRepository.findById(30L)).thenReturn(Optional.of(receiverWallet));
+        when(tierRepository.findById("FULL")).thenReturn(Optional.of(fullTier));
+        when(balanceSnapshotRepository.findBalanceByAccountId(20L)).thenReturn(2_000_000L);
+        when(balanceSnapshotRepository.findBalanceByAccountId(30L)).thenReturn(50_000L);
+        when(holdRepository.sumActiveHeldAmountByAccountId(eq(20L), any())).thenReturn(0L);
+        when(journalEntryRepository.sumTopupsSince(eq(20L), any())).thenReturn(2_000_000L);
+        when(journalEntryRepository.countTxnsSince(eq(20L), any())).thenReturn(0L);
+        when(transferRepository.sumP2pSentSince(eq(20L), any())).thenReturn(0L);
+        when(knownPayeeRepository.findByUserId(2L)).thenReturn(List.of());
+        when(knownPayeeRepository.findByUserIdAndPayeeAccountId(2L, 30L)).thenReturn(Optional.empty());
+
+        String customerToken = mintAccessToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-2", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+
+        mockMvc.perform(get("/api/v1/transfers/recipients")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value("3"))
+                .andExpect(jsonPath("$[0].walletId").value("AC10003"))
+                .andExpect(jsonPath("$[0].name").value("Merchant Test"));
+
+        String idemKey = "11111111-1111-1111-1111-111111111111";
+        when(transferRepository.findByIdempotencyKey(any())).thenReturn(Optional.empty());
+        when(transferRepository.saveAndFlush(any(Transfer.class))).thenAnswer(inv -> {
+            Transfer t = inv.getArgument(0);
+            if (t.getId() == null) {
+                t.setId(91L);
+                t.setTransferNo(90000001L);
+            }
+            return t;
+        });
+        when(holdRepository.saveAndFlush(any(Hold.class))).thenAnswer(inv -> {
+            Hold h = inv.getArgument(0);
+            if (h.getId() == null) {
+                h.setId(41L);
+            }
+            return h;
+        });
+        when(sagaStepLogRepository.saveAndFlush(any(SagaStepLog.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(sagaStepLogRepository.findByTransferIdOrderByIdAsc(91L)).thenReturn(List.of());
+        when(journalEntryRepository.saveAndFlush(any(JournalEntry.class))).thenAnswer(inv -> {
+            JournalEntry je = inv.getArgument(0);
+            je.setId(801L);
+            je.setJournalNo(200010L);
+            return je;
+        });
+        when(journalEntryRepository.findById(801L)).thenAnswer(inv -> {
+            JournalEntry je = new JournalEntry();
+            je.setId(801L);
+            je.setJournalNo(200010L);
+            je.setType("P2P_TRANSFER");
+            je.setReferenceType("TRANSFER");
+            je.setReferenceId("91");
+            je.setPostedAt(Instant.now());
+            return Optional.of(je);
+        });
+        when(postingRepository.saveAllAndFlush(anyList())).thenAnswer(inv -> inv.getArgument(0));
+        when(postingRepository.findByJournalIdOrderByIdAsc(801L)).thenReturn(List.of());
+        when(knownPayeeRepository.saveAndFlush(any(KnownPayee.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        mockMvc.perform(post("/api/v1/transfers")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .header("Idempotency-Key", idemKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "recipientId": "3",
+                                  "amountPaise": 50000,
+                                  "note": "Lunch split",
+                                  "type": "P2P",
+                                  "pin": "9999"
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/v1/transfers")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .header("Idempotency-Key", idemKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "recipientId": "3",
+                                  "amountPaise": 50000,
+                                  "note": "Lunch split",
+                                  "type": "P2P",
+                                  "pin": "1234"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isIdempotentReplay").value(false))
+                .andExpect(jsonPath("$.transaction.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.transaction.journalId").value("JE-200010"))
+                .andExpect(jsonPath("$.transaction.counterpartyName").value("Merchant Test"));
+
+        // High-value first-time transfer > INR 10,000 triggers UNDER_REVIEW hold
+        when(fraudCaseRepository.saveAndFlush(any(FraudCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        mockMvc.perform(post("/api/v1/transfers")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .header("Idempotency-Key", "22222222-2222-2222-2222-222222222222")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "recipientId": "3",
+                                  "amountPaise": 1500000,
+                                  "note": "High value",
+                                  "type": "P2P",
+                                  "pin": "1234"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.transaction.status").value("UNDER_REVIEW"));
     }
 
     private static RSAKey generateRsaKey(String keyId) {

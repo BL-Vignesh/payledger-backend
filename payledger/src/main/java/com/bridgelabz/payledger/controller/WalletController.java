@@ -1,5 +1,6 @@
 package com.bridgelabz.payledger.controller;
 
+import com.bridgelabz.payledger.dto.SetPinRequest;
 import com.bridgelabz.payledger.dto.WalletSummaryResponse;
 import com.bridgelabz.payledger.dto.WalletTopupRequest;
 import com.bridgelabz.payledger.dto.WalletTopupResponse;
@@ -67,5 +68,22 @@ public class WalletController {
     ) {
         CurrentUser user = CurrentUser.from(authentication, securityProperties);
         return ResponseEntity.ok(walletLedgerService.topupWallet(user, request));
+    }
+
+    @Operation(summary = "Upgrade KYC to Full (test mode)", description = "Approves Full KYC on the authenticated user's wallet to unlock P2P transfers and higher limits.")
+    @PostMapping("/kyc/upgrade")
+    public ResponseEntity<WalletSummaryResponse> upgradeKyc(Authentication authentication) {
+        CurrentUser user = CurrentUser.from(authentication, securityProperties);
+        return ResponseEntity.ok(walletLedgerService.upgradeKycToFull(user));
+    }
+
+    @Operation(summary = "Set wallet App PIN", description = "Sets or updates the authenticated user's 4-6 digit transfer confirmation PIN.")
+    @PostMapping("/pin")
+    public ResponseEntity<WalletSummaryResponse> setPin(
+            @Valid @RequestBody SetPinRequest request,
+            Authentication authentication
+    ) {
+        CurrentUser user = CurrentUser.from(authentication, securityProperties);
+        return ResponseEntity.ok(walletLedgerService.setWalletPin(user, request.pin()));
     }
 }
