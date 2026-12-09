@@ -31,7 +31,7 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/v1/transfers")
-@Tag(name = "Transfers", description = "Customer P2P send-money transfers and recipient directory")
+@Tag(name = "Transfers", description = "Customer P2P & Merchant QR transfers and recipient directory")
 @SecurityRequirement(name = "bearerAuth")
 public class TransferController {
 
@@ -62,8 +62,8 @@ public class TransferController {
     }
 
     @Operation(
-            summary = "Send money P2P",
-            description = "Executes an idempotent P2P wallet transfer: validates limits & App PIN, places an active hold, runs fraud scoring (holds first-time transfers > INR 10,000 for review), and posts balanced double-entry debit/credit postings."
+            summary = "Execute P2P or Merchant QR transfer",
+            description = "Executes an idempotent wallet transfer (P2P or MERCHANT): validates limits & optional BCrypt App PIN, places an active hold, runs fraud scoring (holds first-time P2P transfers > INR 10,000 for review; computes MDR fee splits for MERCHANT payments), and posts balanced double-entry debit/credit postings."
     )
     @ApiResponses({
             @ApiResponse(

@@ -88,6 +88,30 @@ public class Transfer {
     @Column(name = "version", nullable = false)
     private Long version = 0L;
 
+    public static Transfer initiate(
+            String type,
+            Long fromAccountId,
+            Long toAccountId,
+            long amountPaise,
+            long feePaise,
+            String note,
+            UUID idempotencyKey,
+            Long initiatedBy
+    ) {
+        Transfer transfer = new Transfer();
+        transfer.setType(type);
+        transfer.setFromAccountId(fromAccountId);
+        transfer.setToAccountId(toAccountId);
+        transfer.setAmount(amountPaise);
+        transfer.setFee(feePaise);
+        transfer.setNote(note);
+        transfer.setStatus("INITIATED");
+        transfer.setSagaStep("VALIDATE");
+        transfer.setIdempotencyKey(idempotencyKey);
+        transfer.setInitiatedBy(initiatedBy);
+        return transfer;
+    }
+
     public static Transfer initiateP2p(
             Long fromAccountId,
             Long toAccountId,
@@ -96,18 +120,7 @@ public class Transfer {
             UUID idempotencyKey,
             Long initiatedBy
     ) {
-        Transfer transfer = new Transfer();
-        transfer.setType("P2P");
-        transfer.setFromAccountId(fromAccountId);
-        transfer.setToAccountId(toAccountId);
-        transfer.setAmount(amountPaise);
-        transfer.setFee(0L);
-        transfer.setNote(note);
-        transfer.setStatus("INITIATED");
-        transfer.setSagaStep("VALIDATE");
-        transfer.setIdempotencyKey(idempotencyKey);
-        transfer.setInitiatedBy(initiatedBy);
-        return transfer;
+        return initiate("P2P", fromAccountId, toAccountId, amountPaise, 0L, note, idempotencyKey, initiatedBy);
     }
 
     public void markHeld(Long holdId) {

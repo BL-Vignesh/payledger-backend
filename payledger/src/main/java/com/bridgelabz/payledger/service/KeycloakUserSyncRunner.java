@@ -18,10 +18,16 @@ import org.springframework.util.StringUtils;
 public class KeycloakUserSyncRunner implements ApplicationRunner {
 
     private final AuthService authService;
+    private final MerchantDirectoryService merchantDirectoryService;
     private final KeycloakSecurityProperties properties;
 
-    public KeycloakUserSyncRunner(AuthService authService, KeycloakSecurityProperties properties) {
+    public KeycloakUserSyncRunner(
+            AuthService authService,
+            MerchantDirectoryService merchantDirectoryService,
+            KeycloakSecurityProperties properties
+    ) {
         this.authService = authService;
+        this.merchantDirectoryService = merchantDirectoryService;
         this.properties = properties;
     }
 
@@ -33,6 +39,7 @@ public class KeycloakUserSyncRunner implements ApplicationRunner {
         }
         try {
             int count = authService.syncAllKeycloakUsers();
+            merchantDirectoryService.ensureMerchantsForActiveMerchantUsers();
             log.info("Synchronized {} Keycloak user(s) into payledger.app_user", count);
         } catch (Exception ex) {
             log.warn("Could not synchronize Keycloak users on startup: {}", ex.getMessage());

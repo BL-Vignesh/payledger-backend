@@ -8,6 +8,8 @@ import com.bridgelabz.payledger.repository.GatewayWebhookLogRepository;
 import com.bridgelabz.payledger.repository.HoldRepository;
 import com.bridgelabz.payledger.repository.JournalEntryRepository;
 import com.bridgelabz.payledger.repository.KnownPayeeRepository;
+import com.bridgelabz.payledger.repository.MerchantQrRepository;
+import com.bridgelabz.payledger.repository.MerchantRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
 import com.bridgelabz.payledger.repository.SagaStepLogRepository;
@@ -60,6 +62,12 @@ class PayledgerApplicationTests {
 
 	@MockitoBean
 	FraudCaseRepository fraudCaseRepository;
+
+	@MockitoBean
+	MerchantRepository merchantRepository;
+
+	@MockitoBean
+	MerchantQrRepository merchantQrRepository;
 
 	@Test
 	void contextLoads() {

@@ -1,5 +1,7 @@
 package com.bridgelabz.payledger.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.time.Instant;
 import java.util.List;
 
@@ -50,8 +52,18 @@ public record WalletTransactionResponse(
             String type,
             String referenceId,
             Instant postedAt,
-            List<JournalLineResponse> lines
+            List<JournalLineResponse> lines,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String reversesJournalId
     ) {
+        public JournalSummaryResponse(
+                String id,
+                String type,
+                String referenceId,
+                Instant postedAt,
+                List<JournalLineResponse> lines
+        ) {
+            this(id, type, referenceId, postedAt, lines, null);
+        }
     }
 
     public record JournalLineResponse(

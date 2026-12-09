@@ -20,6 +20,8 @@ import com.bridgelabz.payledger.repository.GatewayWebhookLogRepository;
 import com.bridgelabz.payledger.repository.HoldRepository;
 import com.bridgelabz.payledger.repository.JournalEntryRepository;
 import com.bridgelabz.payledger.repository.KnownPayeeRepository;
+import com.bridgelabz.payledger.repository.MerchantQrRepository;
+import com.bridgelabz.payledger.repository.MerchantRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
 import com.bridgelabz.payledger.repository.SagaStepLogRepository;
@@ -138,6 +140,12 @@ class KeycloakSecurityIntegrationTest {
 
     @MockitoBean
     private FraudCaseRepository fraudCaseRepository;
+
+    @MockitoBean
+    private MerchantRepository merchantRepository;
+
+    @MockitoBean
+    private MerchantQrRepository merchantQrRepository;
 
     @MockitoSpyBean
     private RazorpayGatewayService razorpayGatewayService;
@@ -893,9 +901,26 @@ class KeycloakSecurityIntegrationTest {
                                 """))
                 .andExpect(status().isBadRequest());
 
+        // Omitting pin succeeds cleanly for frontend clients that omit `pin`
         mockMvc.perform(post("/api/v1/transfers")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
                         .header("Idempotency-Key", idemKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "recipientId": "3",
+                                  "amountPaise": 50000,
+                                  "note": "Lunch split",
+                                  "type": "P2P"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isIdempotentReplay").value(false))
+                .andExpect(jsonPath("$.transaction.status").value("COMPLETED"));
+
+        mockMvc.perform(post("/api/v1/transfers")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .header("Idempotency-Key", "33333333-3333-3333-3333-333333333333")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {

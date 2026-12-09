@@ -1,5 +1,6 @@
 package com.bridgelabz.payledger.controller;
 
+import com.bridgelabz.payledger.dto.PinStatusResponse;
 import com.bridgelabz.payledger.dto.SetPinRequest;
 import com.bridgelabz.payledger.dto.WalletSummaryResponse;
 import com.bridgelabz.payledger.dto.WalletTopupRequest;
@@ -7,6 +8,7 @@ import com.bridgelabz.payledger.dto.WalletTopupResponse;
 import com.bridgelabz.payledger.dto.WalletTransactionResponse;
 import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
+import com.bridgelabz.payledger.service.AppPinService;
 import com.bridgelabz.payledger.service.WalletLedgerService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -33,13 +35,16 @@ import java.util.List;
 public class WalletController {
 
     private final WalletLedgerService walletLedgerService;
+    private final AppPinService appPinService;
     private final KeycloakSecurityProperties securityProperties;
 
     public WalletController(
             WalletLedgerService walletLedgerService,
+            AppPinService appPinService,
             KeycloakSecurityProperties securityProperties
     ) {
         this.walletLedgerService = walletLedgerService;
+        this.appPinService = appPinService;
         this.securityProperties = securityProperties;
     }
 
@@ -77,13 +82,20 @@ public class WalletController {
         return ResponseEntity.ok(walletLedgerService.upgradeKycToFull(user));
     }
 
-    @Operation(summary = "Set wallet App PIN", description = "Sets or updates the authenticated user's 4-6 digit transfer confirmation PIN.")
+    @Operation(summary = "Get wallet App PIN status", description = "Returns whether the authenticated customer has configured an App PIN.")
+    @GetMapping("/pin")
+    public ResponseEntity<PinStatusResponse> getPinStatus(Authentication authentication) {
+        CurrentUser user = CurrentUser.from(authentication, securityProperties);
+        return ResponseEntity.ok(appPinService.getPinStatus(user));
+    }
+
+    @Operation(summary = "Set or rotate wallet App PIN", description = "Sets or updates the authenticated user's 4-6 digit transfer confirmation PIN using BCrypt.")
     @PostMapping("/pin")
     public ResponseEntity<WalletSummaryResponse> setPin(
             @Valid @RequestBody SetPinRequest request,
             Authentication authentication
     ) {
         CurrentUser user = CurrentUser.from(authentication, securityProperties);
-        return ResponseEntity.ok(walletLedgerService.setWalletPin(user, request.pin()));
+        return ResponseEntity.ok(appPinService.setWalletPin(user, request));
     }
 }
