@@ -159,3 +159,6 @@ app:
     key-id: ${RAZORPAY_KEY_ID:}
     key-secret: ${RAZORPAY_KEY_SECRET:}
     webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
+  statements:
+    storage-dir: ${STATEMENT_STORAGE_DIR:./data/statements}
+    max-range-days: ${STATEMENT_MAX_RANGE_DAYS:366}
