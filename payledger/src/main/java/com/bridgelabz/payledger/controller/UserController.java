@@ -6,8 +6,11 @@ import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
 import com.bridgelabz.payledger.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -61,8 +64,16 @@ public class UserController {
                     content = @Content(schema = @Schema(implementation = DisableUserRequest.class))
             )
     )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "User disabled and status updated"),
+            @ApiResponse(responseCode = "400", description = "Invalid status or request body", content = @Content),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer access token", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Caller lacks PLATFORM_ADMIN role", content = @Content),
+            @ApiResponse(responseCode = "404", description = "User not found", content = @Content)
+    })
     @PostMapping("/{id}/disable")
     public ResponseEntity<UserStatusResponse> disableUser(
+            @Parameter(description = "Numeric app_user ID, Keycloak user UUID, or username", example = "customer_test")
             @PathVariable String id,
             HttpServletRequest httpRequest,
             Authentication authentication

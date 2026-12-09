@@ -5,6 +5,10 @@ import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
 import com.bridgelabz.payledger.service.LedgerQueryService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ResponseEntity;
@@ -38,8 +42,15 @@ public class LedgerController {
             summary = "Get journal entry by code or number",
             description = "Returns the balanced double-entry postings for a journal (e.g., JE-200010). Customer users may view only journals in which their own account participates."
     )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Journal entry and postings returned"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer access token", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Journal does not involve caller's account", content = @Content),
+            @ApiResponse(responseCode = "404", description = "Journal entry not found", content = @Content)
+    })
     @GetMapping("/journals/{journalId}")
     public ResponseEntity<WalletTransactionResponse.JournalSummaryResponse> getJournal(
+            @Parameter(description = "Journal code (e.g. JE-200010) or numeric journal ID", example = "JE-200010")
             @PathVariable String journalId,
             Authentication authentication
     ) {
