@@ -1,6 +1,7 @@
 package com.bridgelabz.payledger.security;
 
 import com.bridgelabz.payledger.config.RazorpayProperties;
+import com.bridgelabz.payledger.config.StatementProperties;
 import jakarta.servlet.DispatcherType;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -44,7 +45,8 @@ import java.util.Map;
 @EnableConfigurationProperties({
         KeycloakSecurityProperties.class,
         CorsProperties.class,
-        RazorpayProperties.class
+        RazorpayProperties.class,
+        StatementProperties.class
 })
 public class SecurityConfig {
 
@@ -117,7 +119,13 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/webhooks/razorpay").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/v3/api-docs.yaml", "/swagger-ui.html", "/swagger-ui/**").permitAll()
-                        .requestMatchers("/api/v1/wallet/**", "/api/v1/payments/**", "/api/v1/transfers/**", "/api/v1/merchants/**").access(AuthorizationManagers.allOf(
+                        .requestMatchers(
+                                "/api/v1/wallet/**",
+                                "/api/v1/payments/**",
+                                "/api/v1/transfers/**",
+                                "/api/v1/merchants/**",
+                                "/api/v1/statements/**"
+                        ).access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_CUSTOMER_AUTHORITY),
                                 AuthorityAuthorizationManager.hasAnyRole("CUSTOMER", "MERCHANT")
                         ))
@@ -193,7 +201,7 @@ public class SecurityConfig {
                 "Origin",
                 "Cache-Control"
         ));
-        configuration.setExposedHeaders(List.of("WWW-Authenticate"));
+        configuration.setExposedHeaders(List.of("WWW-Authenticate", "Content-Disposition", "X-Checksum-SHA256"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
 

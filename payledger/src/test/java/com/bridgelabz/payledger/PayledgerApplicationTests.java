@@ -13,6 +13,7 @@ import com.bridgelabz.payledger.repository.MerchantRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
 import com.bridgelabz.payledger.repository.SagaStepLogRepository;
+import com.bridgelabz.payledger.repository.StatementRequestRepository;
 import com.bridgelabz.payledger.repository.TierRepository;
 import com.bridgelabz.payledger.repository.TransferRepository;
 import org.junit.jupiter.api.Test;
@@ -68,6 +69,9 @@ class PayledgerApplicationTests {
 
 	@MockitoBean
 	MerchantQrRepository merchantQrRepository;
+
+	@MockitoBean
+	StatementRequestRepository statementRequestRepository;
 
 	@Test
 	void contextLoads() {

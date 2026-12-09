@@ -9,7 +9,9 @@ import com.bridgelabz.payledger.entity.Hold;
 import com.bridgelabz.payledger.entity.JournalEntry;
 import com.bridgelabz.payledger.entity.KnownPayee;
 import com.bridgelabz.payledger.entity.PaymentIntent;
+import com.bridgelabz.payledger.entity.Posting;
 import com.bridgelabz.payledger.entity.SagaStepLog;
+import com.bridgelabz.payledger.entity.StatementRequest;
 import com.bridgelabz.payledger.entity.Tier;
 import com.bridgelabz.payledger.entity.Transfer;
 import com.bridgelabz.payledger.repository.AccountRepository;
@@ -25,6 +27,7 @@ import com.bridgelabz.payledger.repository.MerchantRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
 import com.bridgelabz.payledger.repository.SagaStepLogRepository;
+import com.bridgelabz.payledger.repository.StatementRequestRepository;
 import com.bridgelabz.payledger.repository.TierRepository;
 import com.bridgelabz.payledger.repository.TransferRepository;
 import com.bridgelabz.payledger.security.CurrentUser;
@@ -47,6 +50,8 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -146,6 +151,9 @@ class KeycloakSecurityIntegrationTest {
 
     @MockitoBean
     private MerchantQrRepository merchantQrRepository;
+
+    @MockitoBean
+    private StatementRequestRepository statementRequestRepository;
 
     @MockitoSpyBean
     private RazorpayGatewayService razorpayGatewayService;
@@ -954,6 +962,107 @@ class KeycloakSecurityIntegrationTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.transaction.status").value("UNDER_REVIEW"));
+    }
+
+    @Test
+    void statementPaginationAndDownloadEndpointsWork() throws Exception {
+        AppUser user = new AppUser();
+        user.setId(2L);
+        user.setKeycloakUserId("cust-sub-2");
+        user.setUsername("customer_test");
+        user.setName("Customer Test");
+        user.setStatus("ACTIVE");
+
+        Account wallet = new Account();
+        wallet.setId(20L);
+        wallet.setAccountNo("AC10002");
+        wallet.setOwnerType("USER");
+        wallet.setOwnerId(2L);
+        wallet.setType("USER_WALLET");
+        wallet.setName("Customer Test");
+        wallet.setCurrency("INR");
+        wallet.setNormalSide("CREDIT");
+        wallet.setStatus("ACTIVE");
+
+        when(appUserRepository.findByKeycloakUserId("cust-sub-2")).thenReturn(Optional.of(user));
+        when(accountRepository.findByOwnerTypeAndOwnerIdAndType("USER", 2L, "USER_WALLET"))
+                .thenReturn(Optional.of(wallet));
+        when(postingRepository.sumSignedBalanceBefore(eq(20L), any())).thenReturn(0L);
+        when(postingRepository.summarizePeriodActivity(eq(20L), any(), any())).thenReturn(null);
+
+        Posting p = Posting.of(801L, 20L, "CREDIT", 100_000L);
+        p.setId(501L);
+        JournalEntry je = new JournalEntry();
+        je.setId(801L);
+        je.setJournalNo(200010L);
+        je.setType("TOPUP");
+        je.setReferenceId("order_1");
+        je.setPostedAt(Instant.parse("2026-12-05T10:00:00Z"));
+
+        when(postingRepository.findStatementPostingsDesc(eq(20L), any(), any(), eq(""), eq(""), any()))
+                .thenReturn(new PageImpl<>(List.of(p), PageRequest.of(0, 5), 1));
+        when(postingRepository.findAllStatementPostingsAsc(eq(20L), any(), any())).thenReturn(List.of(p));
+        when(journalEntryRepository.findAllById(any())).thenReturn(List.of(je));
+        when(transferRepository.findByJournalIdIn(any())).thenReturn(List.of());
+        when(postingRepository.findByJournalIdInOrderByIdAsc(any())).thenReturn(List.of(p));
+        when(accountRepository.findAllById(any())).thenReturn(List.of(wallet));
+        when(postingRepository.sumSignedBalanceUpTo(eq(20L), any(), eq(501L))).thenReturn(100_000L);
+        when(statementRequestRepository.saveAndFlush(any(StatementRequest.class))).thenAnswer(inv -> {
+            StatementRequest req = inv.getArgument(0);
+            if (req.getId() == null) {
+                req.setId(77L);
+            }
+            return req;
+        });
+
+        String customerToken = mintAccessToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-2", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+        String staffToken = mintAccessToken(
+                STAFF_KEY, STAFF_ISSUER, "staff-sub-1", "admin_test",
+                List.of(API_AUDIENCE), List.of("PLATFORM_ADMIN"), Instant.now().plusSeconds(300)
+        );
+
+        // Staff realm tokens cannot access customer statement endpoints
+        mockMvc.perform(get("/api/v1/statements/entries")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/v1/statements/entries")
+                        .param("from", "2026-12-01")
+                        .param("to", "2026-12-09")
+                        .param("page", "0")
+                        .param("size", "5")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.accountNo").value("AC10002"))
+                .andExpect(jsonPath("$.entries.page").value(0))
+                .andExpect(jsonPath("$.entries.totalElements").value(1))
+                .andExpect(jsonPath("$.entries.items[0].balanceAfterPaise").value(100000));
+
+        mockMvc.perform(post("/api/v1/statements")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "periodFrom": "2026-12-01",
+                                  "periodTo": "2026-12-09",
+                                  "format": "PDF"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("READY"))
+                .andExpect(jsonPath("$.downloadUrl").value("/api/v1/statements/77/download"));
+
+        mockMvc.perform(get("/api/v1/statements/download")
+                        .param("from", "2026-12-01")
+                        .param("to", "2026-12-09")
+                        .param("format", "CSV")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, org.hamcrest.Matchers.containsString(".csv")))
+                .andExpect(header().exists("X-Checksum-SHA256"));
     }
 
     private static RSAKey generateRsaKey(String keyId) {
