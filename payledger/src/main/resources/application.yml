@@ -135,6 +135,8 @@ springdoc:
     operations-sorter: method
     tags-sorter: alpha
     try-it-out-enabled: true
+    persist-authorization: true
+    display-request-duration: true
 
 # ---------------------------------------------------------
 # PAYLEDGER SECURITY & CORS CONFIGURATION
