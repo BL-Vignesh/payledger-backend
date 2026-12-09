@@ -42,6 +42,15 @@ public class Posting {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    public static Posting of(Long journalId, Long accountId, String direction, long amountPaise) {
+        Posting posting = new Posting();
+        posting.setJournalId(journalId);
+        posting.setAccountId(accountId);
+        posting.setDirection(direction);
+        posting.setAmount(amountPaise);
+        return posting;
+    }
+
     @PrePersist
     void onCreate() {
         if (this.createdAt == null) {

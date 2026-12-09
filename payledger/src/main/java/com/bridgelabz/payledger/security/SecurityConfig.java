@@ -117,9 +117,26 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/webhooks/razorpay").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/v3/api-docs.yaml", "/swagger-ui.html", "/swagger-ui/**").permitAll()
-                        .requestMatchers("/api/v1/wallet/**", "/api/v1/payments/**", "/api/v1/transfers/**").access(AuthorizationManagers.allOf(
+                        .requestMatchers("/api/v1/wallet/**", "/api/v1/payments/**", "/api/v1/transfers/**", "/api/v1/merchants/**").access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_CUSTOMER_AUTHORITY),
                                 AuthorityAuthorizationManager.hasAnyRole("CUSTOMER", "MERCHANT")
+                        ))
+                        .requestMatchers("/api/v1/ledger/journals/**").access(AuthorizationManagers.anyOf(
+                                AuthorizationManagers.allOf(
+                                        AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_CUSTOMER_AUTHORITY),
+                                        AuthorityAuthorizationManager.hasAnyRole("CUSTOMER", "MERCHANT")
+                                ),
+                                AuthorizationManagers.allOf(
+                                        AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_STAFF_AUTHORITY),
+                                        AuthorityAuthorizationManager.hasAnyRole(
+                                                "PLATFORM_ADMIN",
+                                                "OPERATIONS_MAKER",
+                                                "OPERATIONS_CHECKER",
+                                                "COMPLIANCE_OFFICER",
+                                                "FINANCE_OFFICER",
+                                                "AUDITOR"
+                                        )
+                                )
                         ))
                         .requestMatchers("/api/v1/customer/**").access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_CUSTOMER_AUTHORITY),

@@ -2,16 +2,17 @@ package com.bridgelabz.payledger.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 /**
- * Request payload for initiating a P2P wallet transfer.
+ * Request payload for initiating a P2P or Merchant QR wallet transfer.
  */
-@Schema(description = "P2P wallet transfer request payload")
+@Schema(description = "P2P or Merchant QR wallet transfer request payload")
 public record SendMoneyRequest(
-        @Schema(description = "Recipient app_user ID, Keycloak subject UUID, or username", example = "3")
-        @NotBlank(message = "Recipient is required")
+        @Schema(description = "Merchant ID (required when type is MERCHANT)", example = "1")
+        String merchantId,
+
+        @Schema(description = "Recipient app_user ID, Keycloak subject UUID, or username (required when type is P2P)", example = "3")
         String recipientId,
 
         @Schema(description = "Transfer amount in paise (minimum 100 = INR 1)", example = "50000")
@@ -22,11 +23,14 @@ public record SendMoneyRequest(
         @Size(max = 120, message = "Note cannot exceed 120 characters")
         String note,
 
-        @Schema(description = "Transfer type", example = "P2P", defaultValue = "P2P")
+        @Schema(description = "Transfer type (P2P or MERCHANT)", example = "P2P", defaultValue = "P2P")
         String type,
 
-        @Schema(description = "Customer 4-6 digit App PIN (default test PIN is 1234 if unset)", example = "1234")
+        @Schema(description = "Optional customer 4-6 digit App PIN", example = "1234")
         @Size(max = 12, message = "PIN cannot exceed 12 characters")
         String pin
 ) {
+    public SendMoneyRequest(String recipientId, long amountPaise, String note, String type, String pin) {
+        this(null, recipientId, amountPaise, note, type, pin);
+    }
 }

@@ -14,6 +14,8 @@ import java.util.Optional;
  */
 public interface JournalEntryRepository extends JpaRepository<JournalEntry, Long> {
 
+    Optional<JournalEntry> findByJournalNo(Long journalNo);
+
     Optional<JournalEntry> findByReferenceTypeAndReferenceIdAndType(
             String referenceType,
             String referenceId,
