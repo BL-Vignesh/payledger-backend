@@ -158,7 +158,7 @@ public class SecurityConfig {
                                 AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_STAFF_AUTHORITY),
                                 AuthorityAuthorizationManager.hasRole("PLATFORM_ADMIN")
                         ))
-                        .requestMatchers("/api/v1/staff/**").access(AuthorizationManagers.allOf(
+                        .requestMatchers("/api/v1/staff/**", "/api/v1/ops/kyc/**").access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasAuthority(KeycloakRealm.REALM_STAFF_AUTHORITY),
                                 AuthorityAuthorizationManager.hasAnyRole(
                                         "PLATFORM_ADMIN",

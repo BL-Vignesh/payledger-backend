@@ -1,0 +1,138 @@
+package com.bridgelabz.payledger.service;
+
+import com.bridgelabz.payledger.dto.ProfileKycDtos.ContactVerificationResponse;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.DecideKycRequest;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.SendOtpRequest;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.SendOtpResponse;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.SubmitKycRequest;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.SubmitKycResponse;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.VerifyOtpRequest;
+import com.bridgelabz.payledger.dto.WalletSummaryResponse;
+import com.bridgelabz.payledger.entity.AppUser;
+import com.bridgelabz.payledger.repository.ProfileKycRepository;
+import com.bridgelabz.payledger.repository.ProfileKycRepository.KycSubmissionRow;
+import com.bridgelabz.payledger.repository.ProfileKycRepository.OtpChallengeRow;
+import com.bridgelabz.payledger.security.CurrentUser;
+import com.bridgelabz.payledger.security.KeycloakRealm;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class ProfileKycServiceTest {
+
+    @Mock
+    private WalletAccountService walletAccountService;
+
+    @Mock
+    private WalletLedgerService walletLedgerService;
+
+    @Mock
+    private ProfileKycRepository profileKycRepository;
+
+    private ProfileKycService profileKycService;
+    private CurrentUser customer;
+
+    @BeforeEach
+    void setUp() {
+        profileKycService = new ProfileKycService(
+                walletAccountService, walletLedgerService, profileKycRepository);
+        customer = new CurrentUser(
+                "sub-1", "ravi", "ravi@payledger.in",
+                "http://localhost:8180/realms/payledger-customer",
+                KeycloakRealm.CUSTOMER, List.of("CUSTOMER"));
+    }
+
+    @Test
+    void submitKyc_validatesMasksAndUpdatesStatus() {
+        AppUser user = new AppUser();
+        user.setId(7L);
+        user.setName("Ravi Kumar");
+        user.setEmail("ravi@payledger.in");
+        user.setKycStatus("NOT_STARTED");
+        user.setTierCode("BASIC");
+
+        when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+        when(profileKycRepository.findLatestKycByUserId(7L)).thenReturn(Optional.of(
+                new KycSubmissionRow(1L, "SUBMITTED", "XXXX-XXXX-9012", "AB*****4F", "2026-12-09T10:00:00Z", null, null, null)));
+        when(walletLedgerService.getWalletSummary(customer)).thenReturn(null);
+
+        SubmitKycResponse res = profileKycService.submitKyc(
+                customer, new SubmitKycRequest("2345 6789 9012", "abcde1234f"));
+
+        assertThat(res.kyc().maskedAadhaar()).isEqualTo("XXXX-XXXX-9012");
+        assertThat(res.kyc().maskedPan()).isEqualTo("AB*****4F");
+        assertThat(res.kyc().kycStatus()).isEqualTo("SUBMITTED");
+        verify(profileKycRepository).updateUserKycStatusAndTier(7L, "SUBMITTED", null);
+    }
+
+    @Test
+    void submitKyc_rejectsInvalidAadhaar() {
+        assertThatThrownBy(() -> profileKycService.submitKyc(
+                customer, new SubmitKycRequest("123456789012", "ABCDE1234F")))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+    }
+
+    @Test
+    void sendAndVerifyContactOtp_marksEmailVerified() {
+        AppUser user = new AppUser();
+        user.setId(7L);
+        user.setEmail("ravi@payledger.in");
+
+        when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+
+        SendOtpResponse sent = profileKycService.sendContactOtp(customer, new SendOtpRequest("EMAIL"));
+        assertThat(sent.channel()).isEqualTo("EMAIL");
+        assertThat(sent.testOtpCode()).matches("\\d{6}");
+
+        ArgumentCaptor<String> hashCaptor = ArgumentCaptor.forClass(String.class);
+        verify(profileKycRepository).createContactOtpChallenge(
+                eq(7L), eq("EMAIL"), eq("ravi@payledger.in"), hashCaptor.capture(), any());
+
+        when(profileKycRepository.findLatestActiveOtp(7L, "EMAIL"))
+                .thenReturn(Optional.of(new OtpChallengeRow(10L, hashCaptor.getValue(), Instant.now().plusSeconds(120))));
+        when(profileKycRepository.findContactVerification(7L))
+                .thenReturn(new ContactVerificationResponse(false, true, null, "2026-12-09T10:05:00Z"));
+
+        ContactVerificationResponse verified = profileKycService.verifyContactOtp(
+                customer, new VerifyOtpRequest("EMAIL", sent.testOtpCode()));
+
+        assertThat(verified.emailVerified()).isTrue();
+        verify(profileKycRepository).markOtpConsumed(10L);
+        verify(profileKycRepository).markContactVerified(7L, "EMAIL");
+    }
+
+    @Test
+    void decideOpsKyc_upgradesTierToFullOnApprove() {
+        CurrentUser staff = new CurrentUser(
+                "staff-1", "ops_sup", "ops@payledger.in",
+                "http://localhost:8180/realms/payledger-staff",
+                KeycloakRealm.STAFF, List.of("OPERATIONS_CHECKER"));
+
+        when(profileKycRepository.decideKycSubmission(5L, "APPROVED", "ops_sup", "Verified"))
+                .thenReturn(Optional.of(7L));
+
+        profileKycService.decideOpsKyc(5L, staff, new DecideKycRequest("APPROVE", "Verified"));
+
+        verify(profileKycRepository).updateUserKycStatusAndTier(7L, "APPROVED", "FULL");
+    }
+}
