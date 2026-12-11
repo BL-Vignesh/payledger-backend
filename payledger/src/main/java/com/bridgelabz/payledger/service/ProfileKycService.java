@@ -38,18 +38,47 @@ public class ProfileKycService {
     private static final Pattern OTP_PATTERN = Pattern.compile("^\\d{6}$");
     private static final int OTP_EXPIRY_SECONDS = 300;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final String AUTO_MAKER_NOTE =
+            "Auto-verified format, Verhoeff checksum, and uniqueness; awaiting Checker approval";
+
+    private static final int[][] VERHOEFF_D = {
+            {0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+            {1, 2, 3, 4, 0, 6, 7, 8, 9, 5},
+            {2, 3, 4, 0, 1, 7, 8, 9, 5, 6},
+            {3, 4, 0, 1, 2, 8, 9, 5, 6, 7},
+            {4, 0, 1, 2, 3, 9, 5, 6, 7, 8},
+            {5, 9, 8, 7, 6, 0, 4, 3, 2, 1},
+            {6, 5, 9, 8, 7, 1, 0, 4, 3, 2},
+            {7, 6, 5, 9, 8, 2, 1, 0, 4, 3},
+            {8, 7, 6, 5, 9, 3, 2, 1, 0, 4},
+            {9, 8, 7, 6, 5, 4, 3, 2, 1, 0}
+    };
+
+    private static final int[][] VERHOEFF_P = {
+            {0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+            {1, 5, 7, 6, 2, 8, 3, 0, 9, 4},
+            {5, 8, 0, 3, 7, 9, 6, 1, 4, 2},
+            {8, 9, 1, 6, 0, 4, 3, 5, 2, 7},
+            {9, 4, 5, 3, 1, 2, 6, 8, 7, 0},
+            {4, 2, 8, 6, 5, 7, 3, 9, 0, 1},
+            {2, 7, 9, 3, 8, 0, 6, 4, 1, 5},
+            {7, 0, 4, 6, 9, 1, 3, 2, 5, 8}
+    };
 
     private final WalletAccountService walletAccountService;
     private final WalletLedgerService walletLedgerService;
     private final ProfileKycRepository profileKycRepository;
+    private final OtpEmailService otpEmailService;
 
     public ProfileKycService(
             WalletAccountService walletAccountService,
             WalletLedgerService walletLedgerService,
-            ProfileKycRepository profileKycRepository) {
+            ProfileKycRepository profileKycRepository,
+            OtpEmailService otpEmailService) {
         this.walletAccountService = walletAccountService;
         this.walletLedgerService = walletLedgerService;
         this.profileKycRepository = profileKycRepository;
+        this.otpEmailService = otpEmailService;
     }
 
     @Transactional(readOnly = true)
@@ -68,6 +97,10 @@ public class ProfileKycService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Enter a valid 12-digit Aadhaar number or 16-digit VID (cannot start with 0 or 1).");
         }
+        if (cleanDigits.length() == 12 && !isValidVerhoeff(cleanDigits)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Invalid Aadhaar number checksum.");
+        }
         if (!PAN_PATTERN.matcher(cleanPan).matches()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Enter a valid 10-character PAN number (example: ABCDE1234F).");
@@ -78,18 +111,36 @@ public class ProfileKycService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Full KYC is already approved.");
         }
 
+        ContactVerificationResponse verification = profileKycRepository.findContactVerification(user.getId());
+        if (verification == null || (!verification.emailVerified() && !verification.mobileVerified())) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Verify your email or mobile number before submitting KYC.");
+        }
+
+        String aadhaarChecksum = sha256Hex(cleanDigits);
+        String panChecksum = sha256Hex(cleanPan);
+        if (profileKycRepository.existsDocumentChecksumForOtherUser(user.getId(), "AADHAAR", aadhaarChecksum)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This Aadhaar number is already linked to another PayLedger account.");
+        }
+        if (profileKycRepository.existsDocumentChecksumForOtherUser(user.getId(), "PAN", panChecksum)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This PAN number is already linked to another PayLedger account.");
+        }
+
         String maskedAadhaar = maskAadhaar(cleanDigits);
         String maskedPan = maskPan(cleanPan);
-        profileKycRepository.upsertKycSubmission(
+        long submissionId = profileKycRepository.upsertKycSubmission(
                 user.getId(),
                 maskedAadhaar,
-                sha256Hex(cleanDigits),
+                aadhaarChecksum,
                 maskedPan,
-                sha256Hex(cleanPan)
+                panChecksum
         );
-        profileKycRepository.updateUserKycStatusAndTier(user.getId(), "SUBMITTED", null);
+        profileKycRepository.autoRecommendSubmission(submissionId, AUTO_MAKER_NOTE);
+        profileKycRepository.updateUserKycStatusAndTier(user.getId(), "RECOMMENDED", null);
 
-        user.setKycStatus("SUBMITTED");
+        user.setKycStatus("RECOMMENDED");
         KycSubmissionRow latest = profileKycRepository.findLatestKycByUserId(user.getId()).orElse(null);
         WalletSummaryResponse summary = walletLedgerService.getWalletSummary(currentUser);
         return new SubmitKycResponse(toUserKycResponse(user, latest), summary);
@@ -126,7 +177,13 @@ public class ProfileKycService {
         Instant expiresAt = Instant.now().plusSeconds(OTP_EXPIRY_SECONDS);
         profileKycRepository.createContactOtpChallenge(user.getId(), channel, target, sha256Hex(otp), expiresAt);
 
-        return new SendOtpResponse(channel, maskedTarget, OTP_EXPIRY_SECONDS, otp);
+        String testOtpCode = otp;
+        if ("EMAIL".equals(channel)) {
+            otpEmailService.sendEmailOtp(target, user.getName(), otp, OTP_EXPIRY_SECONDS);
+            testOtpCode = otpEmailService.isExposeTestOtp() ? otp : null;
+        }
+
+        return new SendOtpResponse(channel, maskedTarget, OTP_EXPIRY_SECONDS, testOtpCode);
     }
 
     @Transactional
@@ -237,6 +294,15 @@ public class ProfileKycService {
             return email;
         }
         return email.charAt(0) + "***" + email.substring(at);
+    }
+
+    static boolean isValidVerhoeff(String digits) {
+        int c = 0;
+        for (int i = 0; i < digits.length(); i++) {
+            int digit = digits.charAt(digits.length() - 1 - i) - '0';
+            c = VERHOEFF_D[c][VERHOEFF_P[i % 8][digit]];
+        }
+        return c == 0;
     }
 
     private String sha256Hex(String value) {
