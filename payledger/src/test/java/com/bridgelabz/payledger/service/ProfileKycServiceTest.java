@@ -47,13 +47,16 @@ class ProfileKycServiceTest {
     @Mock
     private ProfileKycRepository profileKycRepository;
 
+    @Mock
+    private OtpEmailService otpEmailService;
+
     private ProfileKycService profileKycService;
     private CurrentUser customer;
 
     @BeforeEach
     void setUp() {
         profileKycService = new ProfileKycService(
-                walletAccountService, walletLedgerService, profileKycRepository);
+                walletAccountService, walletLedgerService, profileKycRepository, otpEmailService);
         customer = new CurrentUser(
                 "sub-1", "ravi", "ravi@payledger.in",
                 "http://localhost:8180/realms/payledger-customer",
@@ -70,17 +73,22 @@ class ProfileKycServiceTest {
         user.setTierCode("BASIC");
 
         when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+        when(profileKycRepository.findContactVerification(7L))
+                .thenReturn(new ContactVerificationResponse(false, true, null, "2026-12-09T10:00:00Z"));
+        when(profileKycRepository.upsertKycSubmission(eq(7L), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(1L);
         when(profileKycRepository.findLatestKycByUserId(7L)).thenReturn(Optional.of(
-                new KycSubmissionRow(1L, "SUBMITTED", "XXXX-XXXX-9012", "AB*****4F", "2026-12-09T10:00:00Z", null, null, null)));
+                new KycSubmissionRow(1L, "RECOMMENDED", "XXXX-XXXX-0019", "AB*****4F", "2026-12-09T10:00:00Z", null, null, null)));
         when(walletLedgerService.getWalletSummary(customer)).thenReturn(null);
 
         SubmitKycResponse res = profileKycService.submitKyc(
-                customer, new SubmitKycRequest("2345 6789 9012", "abcde1234f"));
+                customer, new SubmitKycRequest("9999 9999 0019", "abcde1234f"));
 
-        assertThat(res.kyc().maskedAadhaar()).isEqualTo("XXXX-XXXX-9012");
+        assertThat(res.kyc().maskedAadhaar()).isEqualTo("XXXX-XXXX-0019");
         assertThat(res.kyc().maskedPan()).isEqualTo("AB*****4F");
-        assertThat(res.kyc().kycStatus()).isEqualTo("SUBMITTED");
-        verify(profileKycRepository).updateUserKycStatusAndTier(7L, "SUBMITTED", null);
+        assertThat(res.kyc().kycStatus()).isEqualTo("RECOMMENDED");
+        verify(profileKycRepository).autoRecommendSubmission(eq(1L), anyString());
+        verify(profileKycRepository).updateUserKycStatusAndTier(7L, "RECOMMENDED", null);
     }
 
     @Test
@@ -93,16 +101,67 @@ class ProfileKycServiceTest {
     }
 
     @Test
+    void submitKyc_rejectsInvalidVerhoeffChecksum() {
+        assertThatThrownBy(() -> profileKycService.submitKyc(
+                customer, new SubmitKycRequest("999999990018", "ABCDE1234F")))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+    }
+
+    @Test
+    void submitKyc_rejectsWhenContactNotVerified() {
+        AppUser user = new AppUser();
+        user.setId(7L);
+        user.setKycStatus("NOT_STARTED");
+
+        when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+        when(profileKycRepository.findContactVerification(7L))
+                .thenReturn(new ContactVerificationResponse(false, false, null, null));
+
+        assertThatThrownBy(() -> profileKycService.submitKyc(
+                customer, new SubmitKycRequest("999999990019", "ABCDE1234F")))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY));
+    }
+
+    @Test
+    void submitKyc_rejectsDuplicateAadhaarOrPan() {
+        AppUser user = new AppUser();
+        user.setId(7L);
+        user.setKycStatus("NOT_STARTED");
+
+        when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+        when(profileKycRepository.findContactVerification(7L))
+                .thenReturn(new ContactVerificationResponse(true, false, "2026-12-09T10:00:00Z", null));
+        when(profileKycRepository.existsDocumentChecksumForOtherUser(eq(7L), eq("AADHAAR"), anyString()))
+                .thenReturn(true);
+
+        assertThatThrownBy(() -> profileKycService.submitKyc(
+                customer, new SubmitKycRequest("999999990019", "ABCDE1234F")))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.CONFLICT));
+    }
+
+    @Test
     void sendAndVerifyContactOtp_marksEmailVerified() {
         AppUser user = new AppUser();
         user.setId(7L);
+        user.setName("Ravi Kumar");
         user.setEmail("ravi@payledger.in");
 
         when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+        when(otpEmailService.isExposeTestOtp()).thenReturn(false);
 
         SendOtpResponse sent = profileKycService.sendContactOtp(customer, new SendOtpRequest("EMAIL"));
         assertThat(sent.channel()).isEqualTo("EMAIL");
-        assertThat(sent.testOtpCode()).matches("\\d{6}");
+        assertThat(sent.testOtpCode()).isNull();
+
+        ArgumentCaptor<String> otpCaptor = ArgumentCaptor.forClass(String.class);
+        verify(otpEmailService).sendEmailOtp(eq("ravi@payledger.in"), eq("Ravi Kumar"), otpCaptor.capture(), eq(300));
+        assertThat(otpCaptor.getValue()).matches("\\d{6}");
 
         ArgumentCaptor<String> hashCaptor = ArgumentCaptor.forClass(String.class);
         verify(profileKycRepository).createContactOtpChallenge(
@@ -114,7 +173,7 @@ class ProfileKycServiceTest {
                 .thenReturn(new ContactVerificationResponse(false, true, null, "2026-12-09T10:05:00Z"));
 
         ContactVerificationResponse verified = profileKycService.verifyContactOtp(
-                customer, new VerifyOtpRequest("EMAIL", sent.testOtpCode()));
+                customer, new VerifyOtpRequest("EMAIL", otpCaptor.getValue()));
 
         assertThat(verified.emailVerified()).isTrue();
         verify(profileKycRepository).markOtpConsumed(10L);

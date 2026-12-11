@@ -19,6 +19,10 @@ public interface ProfileKycRepository {
             String panChecksum
     );
 
+    boolean existsDocumentChecksumForOtherUser(Long userId, String docType, String checksumSha256);
+
+    void autoRecommendSubmission(long submissionId, String makerNote);
+
     void updateUserKycStatusAndTier(Long userId, String kycStatus, String tierCode);
 
     ContactVerificationResponse findContactVerification(Long userId);

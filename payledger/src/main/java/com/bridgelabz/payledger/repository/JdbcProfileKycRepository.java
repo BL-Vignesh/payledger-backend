@@ -90,6 +90,45 @@ public class JdbcProfileKycRepository implements ProfileKycRepository {
         return submissionId;
     }
 
+    @Override
+    public boolean existsDocumentChecksumForOtherUser(Long userId, String docType, String checksumSha256) {
+        Integer count = jdbcClient.sql("""
+                        SELECT COUNT(*)
+                          FROM payledger.kyc_document kd
+                          JOIN payledger.kyc_submission ks ON ks.id = kd.submission_id
+                         WHERE kd.doc_type = :docType
+                           AND kd.checksum_sha256 = :checksum
+                           AND ks.user_id <> :userId
+                           AND ks.status <> 'REJECTED'
+                        """)
+                .param("docType", docType)
+                .param("checksum", checksumSha256)
+                .param("userId", userId)
+                .query(Integer.class)
+                .single();
+        return count != null && count > 0;
+    }
+
+    @Override
+    public void autoRecommendSubmission(long submissionId, String makerNote) {
+        long makerId = ensureStaffUser("kyc-maker@payledger.in", "Auto KYC Verifier", "OPS_AGENT");
+        jdbcClient.sql("""
+                        UPDATE payledger.kyc_submission
+                           SET status = 'RECOMMENDED',
+                               maker_id = :makerId,
+                               maker_recommendation = 'APPROVE',
+                               maker_note = :makerNote,
+                               recommended_at = now(),
+                               checker_id = NULL,
+                               decided_at = NULL
+                         WHERE id = :submissionId
+                        """)
+                .param("makerId", makerId)
+                .param("makerNote", makerNote)
+                .param("submissionId", submissionId)
+                .update();
+    }
+
     private void upsertKycDocument(long submissionId, String docType, String maskedNumber, String checksumSha256) {
         jdbcClient.sql("""
                         INSERT INTO payledger.kyc_document

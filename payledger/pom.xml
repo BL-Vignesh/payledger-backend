@@ -106,6 +106,12 @@
 			<artifactId>spring-boot-starter-cache</artifactId>
 		</dependency>
 
+		<!-- Email: SMTP OTP delivery -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-mail</artifactId>
+		</dependency>
+
 		<!-- Kafka test support: needed later for the consumer tests -->
 		<dependency>
 			<groupId>org.springframework.kafka</groupId>
