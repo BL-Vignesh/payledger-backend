@@ -11,7 +11,9 @@ import com.bridgelabz.payledger.repository.KnownPayeeRepository;
 import com.bridgelabz.payledger.repository.MerchantQrRepository;
 import com.bridgelabz.payledger.repository.MerchantRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
+import com.bridgelabz.payledger.repository.PinOtpChallengeRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
+import com.bridgelabz.payledger.repository.ProfileKycRepository;
 import com.bridgelabz.payledger.repository.SagaStepLogRepository;
 import com.bridgelabz.payledger.repository.StatementRequestRepository;
 import com.bridgelabz.payledger.repository.TierRepository;
@@ -72,6 +74,12 @@ class PayledgerApplicationTests {
 
 	@MockitoBean
 	StatementRequestRepository statementRequestRepository;
+
+	@MockitoBean
+	ProfileKycRepository profileKycRepository;
+
+	@MockitoBean
+	PinOtpChallengeRepository pinOtpChallengeRepository;
 
 	@Test
 	void contextLoads() {

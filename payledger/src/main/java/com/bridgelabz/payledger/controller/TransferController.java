@@ -63,7 +63,7 @@ public class TransferController {
 
     @Operation(
             summary = "Execute P2P or Merchant QR transfer",
-            description = "Executes an idempotent wallet transfer (P2P or MERCHANT): validates limits & optional BCrypt App PIN, places an active hold, runs fraud scoring (holds first-time P2P transfers > INR 10,000 for review; computes MDR fee splits for MERCHANT payments), and posts balanced double-entry debit/credit postings."
+            description = "Executes an idempotent wallet transfer (P2P or MERCHANT): validates limits & configured BCrypt App PIN, places an active hold, runs fraud scoring (holds first-time P2P transfers > INR 10,000 for review; computes MDR fee splits for MERCHANT payments), and posts balanced double-entry debit/credit postings."
     )
     @ApiResponses({
             @ApiResponse(
