@@ -5,19 +5,13 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 
 /**
- * Request payload for setting or updating the user's 4-6 digit wallet PIN.
+ * Request payload for setting the user's initial 4-6 digit wallet App PIN.
  */
-@Schema(description = "Wallet App PIN update payload")
+@Schema(description = "Initial Wallet App PIN setup payload")
 public record SetPinRequest(
-        @Schema(description = "New 4 to 6 digit numeric App PIN", example = "1234")
+        @Schema(description = "4 to 6 digit numeric App PIN", example = "1234")
         @NotBlank(message = "PIN is required")
         @Pattern(regexp = "^[0-9]{4,6}$", message = "PIN must be 4 to 6 digits")
-        String pin,
-
-        @Schema(description = "Current App PIN (required when rotating an already configured PIN)", example = "1234")
-        String currentPin
+        String pin
 ) {
-    public SetPinRequest(String pin) {
-        this(pin, null);
-    }
 }

@@ -26,7 +26,7 @@ public record SendMoneyRequest(
         @Schema(description = "Transfer type (P2P or MERCHANT)", example = "P2P", defaultValue = "P2P")
         String type,
 
-        @Schema(description = "Optional customer 4-6 digit App PIN", example = "1234")
+        @Schema(description = "Customer 4-6 digit App PIN required to confirm transfer", example = "5678")
         @Size(max = 12, message = "PIN cannot exceed 12 characters")
         String pin
 ) {

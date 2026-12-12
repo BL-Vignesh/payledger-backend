@@ -78,6 +78,28 @@ public class OtpEmailService {
     }
 
     public void sendEmailOtp(String toEmail, String userName, String otp, int expiresInSeconds) {
+        sendEmail(toEmail, userName, otp, expiresInSeconds, "PayLedger Verification Code: " + otp);
+    }
+
+    public void sendPinVerificationOtp(
+            String toEmail,
+            String userName,
+            String otp,
+            int expiresInSeconds,
+            String purposeLabel
+    ) {
+        String label = (purposeLabel != null && !purposeLabel.isBlank()) ? purposeLabel.trim() : "App PIN";
+        sendEmail(toEmail, userName, otp, expiresInSeconds,
+                "PayLedger " + label + " Verification Code: " + otp);
+    }
+
+    private void sendEmail(
+            String toEmail,
+            String userName,
+            String otp,
+            int expiresInSeconds,
+            String subject
+    ) {
         JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
         if (mailSender == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
@@ -99,7 +121,7 @@ public class OtpEmailService {
                 helper.setFrom(fromAddress);
             }
             helper.setTo(toEmail);
-            helper.setSubject("PayLedger Verification Code: " + otp);
+            helper.setSubject(subject);
             helper.setText(plainText, htmlBody);
 
             mailSender.send(mimeMessage);

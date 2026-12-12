@@ -6,6 +6,10 @@ import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
 import com.bridgelabz.payledger.service.ProfileKycService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -39,15 +43,34 @@ public class OpsKycController {
         this.securityProperties = securityProperties;
     }
 
-    @Operation(summary = "List customer KYC submissions")
+    @Operation(
+            summary = "List customer KYC submissions",
+            description = "Returns the staff Operations KYC review queue ordered by submission timestamp descending."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "KYC review queue returned"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer access token", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Caller lacks authorized staff role in staff realm", content = @Content)
+    })
     @GetMapping
     public ResponseEntity<List<OpsKycQueueItemResponse>> listQueue() {
         return ResponseEntity.ok(profileKycService.getOpsKycQueue());
     }
 
-    @Operation(summary = "Approve or reject a customer KYC submission")
+    @Operation(
+            summary = "Approve or reject a customer KYC submission",
+            description = "Records a maker-checked Operations decision (APPROVE or REJECT) on a customer KYC submission and upgrades approved customers to FULL tier."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "KYC decision recorded"),
+            @ApiResponse(responseCode = "400", description = "Invalid decision value", content = @Content),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer access token", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Caller lacks authorized staff role in staff realm", content = @Content),
+            @ApiResponse(responseCode = "404", description = "KYC submission not found", content = @Content)
+    })
     @PostMapping("/{submissionId}/decide")
     public ResponseEntity<Void> decide(
+            @Parameter(description = "Numeric KYC submission ID", example = "1")
             @PathVariable long submissionId,
             @Valid @RequestBody DecideKycRequest request,
             Authentication authentication) {

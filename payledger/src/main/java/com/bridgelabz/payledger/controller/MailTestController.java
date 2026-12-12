@@ -3,6 +3,7 @@ package com.bridgelabz.payledger.controller;
 import com.bridgelabz.payledger.service.OtpEmailService;
 import com.bridgelabz.payledger.service.OtpEmailService.EmailAsset;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
@@ -76,6 +77,13 @@ public class MailTestController {
             summary = "Serve BridgeLabz logo from database asset store",
             description = "Returns the BridgeLabz logo image stored in payledger.email_asset."
     )
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "Brand logo image bytes returned",
+                    content = @Content(mediaType = "image/png", schema = @Schema(type = "string", format = "binary"))
+            )
+    })
     @GetMapping("/assets/bridgelabz-logo")
     public ResponseEntity<byte[]> getBrandLogo() {
         EmailAsset logo = otpEmailService.getBrandLogoAsset();
@@ -101,12 +109,19 @@ public class MailTestController {
     ) {
     }
 
+    @Schema(description = "Test OTP email dispatch response")
     public record TestOtpEmailResponse(
+            @Schema(description = "Delivery status", example = "SENT")
             String status,
+            @Schema(description = "Recipient email address", example = "anbu@payledger.in")
             String toEmail,
+            @Schema(description = "Recipient display name", example = "Anbarasu Annadurai")
             String userName,
+            @Schema(description = "Dispatched 6-digit OTP code", example = "991502")
             String otp,
+            @Schema(description = "OTP expiry duration in seconds", example = "300")
             int expiresInSeconds,
+            @Schema(description = "Status message", example = "Test OTP email sent successfully.")
             String message
     ) {
     }

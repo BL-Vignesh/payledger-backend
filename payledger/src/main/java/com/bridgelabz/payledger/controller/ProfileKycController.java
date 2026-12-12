@@ -11,6 +11,9 @@ import com.bridgelabz.payledger.security.CurrentUser;
 import com.bridgelabz.payledger.security.KeycloakSecurityProperties;
 import com.bridgelabz.payledger.service.ProfileKycService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -41,13 +44,30 @@ public class ProfileKycController {
         this.securityProperties = securityProperties;
     }
 
-    @Operation(summary = "Get customer KYC status")
+    @Operation(
+            summary = "Get customer KYC status",
+            description = "Returns the authenticated customer's masked Aadhaar/PAN submission details, KYC review status, and current tier."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Customer KYC details returned"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer access token", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Caller lacks CUSTOMER or MERCHANT role in customer realm", content = @Content)
+    })
     @GetMapping("/kyc")
     public ResponseEntity<UserKycResponse> getKyc(Authentication authentication) {
         return ResponseEntity.ok(profileKycService.getUserKyc(CurrentUser.from(authentication, securityProperties)));
     }
 
-    @Operation(summary = "Submit Aadhaar & PAN for KYC verification")
+    @Operation(
+            summary = "Submit Aadhaar & PAN for KYC verification",
+            description = "Validates Aadhaar (Verhoeff checksum) and PAN formats, verifies duplicate document uniqueness, and submits for Operations review."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "KYC submitted and updated summary returned"),
+            @ApiResponse(responseCode = "400", description = "Invalid Aadhaar/PAN, unverified email, or duplicate document", content = @Content),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer access token", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Caller lacks CUSTOMER or MERCHANT role in customer realm", content = @Content)
+    })
     @PostMapping("/kyc")
     public ResponseEntity<SubmitKycResponse> submitKyc(
             @Valid @RequestBody SubmitKycRequest request,
@@ -56,14 +76,33 @@ public class ProfileKycController {
                 profileKycService.submitKyc(CurrentUser.from(authentication, securityProperties), request));
     }
 
-    @Operation(summary = "Get mobile and email verification status")
+    @Operation(
+            summary = "Get mobile and email verification status",
+            description = "Returns verification flags and timestamps for the authenticated user's mobile number and email address."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Contact verification status returned"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer access token", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Caller lacks CUSTOMER or MERCHANT role in customer realm", content = @Content)
+    })
     @GetMapping("/verification")
     public ResponseEntity<ContactVerificationResponse> getVerification(Authentication authentication) {
         return ResponseEntity.ok(
                 profileKycService.getContactVerification(CurrentUser.from(authentication, securityProperties)));
     }
 
-    @Operation(summary = "Send 6-digit OTP to mobile or email")
+    @Operation(
+            summary = "Send 6-digit OTP to mobile or email",
+            description = "Dispatches a 6-digit verification OTP to the customer's registered MOBILE or EMAIL channel."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Verification OTP dispatched"),
+            @ApiResponse(responseCode = "400", description = "Unsupported channel or missing registered contact", content = @Content),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer access token", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Caller lacks CUSTOMER or MERCHANT role in customer realm", content = @Content),
+            @ApiResponse(responseCode = "502", description = "SMTP email delivery failed", content = @Content),
+            @ApiResponse(responseCode = "503", description = "Email service is not configured", content = @Content)
+    })
     @PostMapping("/verification/send-otp")
     public ResponseEntity<SendOtpResponse> sendOtp(
             @Valid @RequestBody SendOtpRequest request,
@@ -72,7 +111,16 @@ public class ProfileKycController {
                 profileKycService.sendContactOtp(CurrentUser.from(authentication, securityProperties), request));
     }
 
-    @Operation(summary = "Verify 6-digit mobile or email OTP")
+    @Operation(
+            summary = "Verify 6-digit mobile or email OTP",
+            description = "Verifies an active 6-digit OTP for MOBILE or EMAIL and marks the corresponding contact channel as verified."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Contact OTP verified and updated verification status returned"),
+            @ApiResponse(responseCode = "400", description = "Invalid or expired OTP code", content = @Content),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer access token", content = @Content),
+            @ApiResponse(responseCode = "403", description = "Caller lacks CUSTOMER or MERCHANT role in customer realm", content = @Content)
+    })
     @PostMapping("/verification/verify-otp")
     public ResponseEntity<ContactVerificationResponse> verifyOtp(
             @Valid @RequestBody VerifyOtpRequest request,

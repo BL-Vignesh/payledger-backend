@@ -25,7 +25,9 @@ import com.bridgelabz.payledger.repository.KnownPayeeRepository;
 import com.bridgelabz.payledger.repository.MerchantQrRepository;
 import com.bridgelabz.payledger.repository.MerchantRepository;
 import com.bridgelabz.payledger.repository.PaymentIntentRepository;
+import com.bridgelabz.payledger.repository.PinOtpChallengeRepository;
 import com.bridgelabz.payledger.repository.PostingRepository;
+import com.bridgelabz.payledger.repository.ProfileKycRepository;
 import com.bridgelabz.payledger.repository.SagaStepLogRepository;
 import com.bridgelabz.payledger.repository.StatementRequestRepository;
 import com.bridgelabz.payledger.repository.TierRepository;
@@ -55,6 +57,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.Authentication;
@@ -154,6 +157,15 @@ class KeycloakSecurityIntegrationTest {
 
     @MockitoBean
     private StatementRequestRepository statementRequestRepository;
+
+    @MockitoBean
+    private ProfileKycRepository profileKycRepository;
+
+    @MockitoBean
+    private PinOtpChallengeRepository pinOtpChallengeRepository;
+
+    @MockitoBean
+    private JavaMailSender javaMailSender;
 
     @MockitoSpyBean
     private RazorpayGatewayService razorpayGatewayService;
@@ -578,10 +590,36 @@ class KeycloakSecurityIntegrationTest {
                 .andExpect(jsonPath("$.paths['/api/v1/auth/signup']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/auth/signin']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/wallet']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/transactions']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/topup']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/wallet/kyc/upgrade']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/wallet/pin']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/pin/change/send-otp']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/pin/change']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/pin/forgot/send-otp']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/pin/forgot']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/pin/verify-otp']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/kyc']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/verification']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/verification/send-otp']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/wallet/verification/verify-otp']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/ops/kyc']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/ops/kyc/{submissionId}/decide']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/public/mail/test-otp']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/public/mail/assets/bridgelabz-logo']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/transfers']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/transfers/recipients']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/merchants']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/ledger/journals/{journalId}']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/payments/razorpay/orders']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/payments/razorpay/verify']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/payments/razorpay/fail']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/webhooks/razorpay']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/statements']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/statements/entries']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/statements/{id}']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/statements/{id}/download']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/statements/download']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/admin/users/{id}/disable']").exists());
 
         mockMvc.perform(get("/swagger-ui/index.html"))
@@ -894,6 +932,26 @@ class KeycloakSecurityIntegrationTest {
         when(postingRepository.findByJournalIdOrderByIdAsc(801L)).thenReturn(List.of());
         when(knownPayeeRepository.saveAndFlush(any(KnownPayee.class))).thenAnswer(inv -> inv.getArgument(0));
 
+        // Transfer is blocked until sender configures an App PIN (no default test PIN)
+        mockMvc.perform(post("/api/v1/transfers")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .header("Idempotency-Key", idemKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "recipientId": "3",
+                                  "amountPaise": 50000,
+                                  "note": "Lunch split",
+                                  "type": "P2P",
+                                  "pin": "1234"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("App PIN is not set. Please set your App PIN before sending money."));
+
+        // Configure sender's App PIN and enforce PIN check on transfers
+        sender.setPinHash(new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder().encode("5678"));
+
         mockMvc.perform(post("/api/v1/transfers")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
                         .header("Idempotency-Key", idemKey)
@@ -909,7 +967,6 @@ class KeycloakSecurityIntegrationTest {
                                 """))
                 .andExpect(status().isBadRequest());
 
-        // Omitting pin succeeds cleanly for frontend clients that omit `pin`
         mockMvc.perform(post("/api/v1/transfers")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
                         .header("Idempotency-Key", idemKey)
@@ -922,9 +979,7 @@ class KeycloakSecurityIntegrationTest {
                                   "type": "P2P"
                                 }
                                 """))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.isIdempotentReplay").value(false))
-                .andExpect(jsonPath("$.transaction.status").value("COMPLETED"));
+                .andExpect(status().isBadRequest());
 
         mockMvc.perform(post("/api/v1/transfers")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
@@ -936,7 +991,7 @@ class KeycloakSecurityIntegrationTest {
                                   "amountPaise": 50000,
                                   "note": "Lunch split",
                                   "type": "P2P",
-                                  "pin": "1234"
+                                  "pin": "5678"
                                 }
                                 """))
                 .andExpect(status().isOk())
@@ -957,7 +1012,7 @@ class KeycloakSecurityIntegrationTest {
                                   "amountPaise": 1500000,
                                   "note": "High value",
                                   "type": "P2P",
-                                  "pin": "1234"
+                                  "pin": "5678"
                                 }
                                 """))
                 .andExpect(status().isOk())
@@ -1063,6 +1118,171 @@ class KeycloakSecurityIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, org.hamcrest.Matchers.containsString(".csv")))
                 .andExpect(header().exists("X-Checksum-SHA256"));
+    }
+
+    @Test
+    void setChangeAndForgotPinWorkflowsEnforceAuthAndEmailOtpValidation() throws Exception {
+        AppUser user = new AppUser();
+        user.setId(2L);
+        user.setKeycloakUserId("cust-sub-2");
+        user.setUsername("customer_test");
+        user.setName("Customer Test");
+        user.setEmail("customer_test@payledger.local");
+        user.setTierCode("BASIC");
+        user.setKycStatus("NOT_STARTED");
+        user.setStatus("ACTIVE");
+        user.setRealmName("payledger-customer");
+        user.setRole("CUSTOMER");
+
+        Account wallet = new Account();
+        wallet.setId(22L);
+        wallet.setAccountNo("AC10002");
+        wallet.setOwnerType("USER");
+        wallet.setOwnerId(2L);
+        wallet.setType("USER_WALLET");
+        wallet.setName("Customer Test");
+        wallet.setCurrency("INR");
+        wallet.setStatus("ACTIVE");
+
+        Tier basicTier = new Tier();
+        basicTier.setCode("BASIC");
+        basicTier.setName("Basic");
+        basicTier.setBalanceCap(1_000_000L);
+        basicTier.setMonthlyLoadLimit(1_000_000L);
+        basicTier.setP2pDailyLimit(0L);
+        basicTier.setTxnCountDaily(10);
+        basicTier.setP2pAllowed(false);
+
+        when(appUserRepository.findByKeycloakUserId("cust-sub-2")).thenReturn(Optional.of(user));
+        when(appUserRepository.saveAndFlush(any(AppUser.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(accountRepository.findByOwnerTypeAndOwnerIdAndType("USER", 2L, "USER_WALLET"))
+                .thenReturn(Optional.of(wallet));
+        when(tierRepository.findById("BASIC")).thenReturn(Optional.of(basicTier));
+        when(balanceSnapshotRepository.findBalanceByAccountId(22L)).thenReturn(0L);
+        when(holdRepository.sumActiveHeldAmountByAccountId(eq(22L), any())).thenReturn(0L);
+        when(journalEntryRepository.sumTopupsSince(eq(22L), any())).thenReturn(0L);
+        when(transferRepository.sumP2pSentSince(eq(22L), any())).thenReturn(0L);
+        when(journalEntryRepository.countTxnsSince(eq(22L), any())).thenReturn(0L);
+
+        when(javaMailSender.createMimeMessage())
+                .thenReturn(new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new java.util.Properties())));
+        when(pinOtpChallengeRepository.findByUserIdAndPurposeAndConsumedAtIsNull(eq(2L), any()))
+                .thenReturn(List.of());
+        java.util.concurrent.atomic.AtomicReference<com.bridgelabz.payledger.entity.PinOtpChallenge> latestChallenge =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        when(pinOtpChallengeRepository.save(any(com.bridgelabz.payledger.entity.PinOtpChallenge.class)))
+                .thenAnswer(inv -> {
+                    com.bridgelabz.payledger.entity.PinOtpChallenge saved = inv.getArgument(0);
+                    latestChallenge.set(saved);
+                    return saved;
+                });
+        when(pinOtpChallengeRepository.findTopByUserIdAndPurposeAndConsumedAtIsNullOrderByIdDesc(eq(2L), any()))
+                .thenAnswer(inv -> Optional.ofNullable(latestChallenge.get()));
+
+        String customerToken = mintAccessToken(
+                CUSTOMER_KEY, CUSTOMER_ISSUER, "cust-sub-2", "customer_test",
+                List.of(API_AUDIENCE), List.of("CUSTOMER"), Instant.now().plusSeconds(300)
+        );
+
+        // Unauthenticated requests are rejected with 401
+        mockMvc.perform(get("/api/v1/wallet/pin")).andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/v1/wallet/pin/forgot/send-otp")).andExpect(status().isUnauthorized());
+
+        // Set initial PIN
+        mockMvc.perform(post("/api/v1/wallet/pin")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "pin": "1234" }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.walletId").value("AC10002"));
+
+        // Mismatched email rejected on Change PIN OTP request
+        mockMvc.perform(post("/api/v1/wallet/pin/change/send-otp")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "email": "wrong@payledger.local" }
+                                """))
+                .andExpect(status().isBadRequest());
+
+        // Valid Change PIN OTP email dispatch
+        mockMvc.perform(post("/api/v1/wallet/pin/change/send-otp")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "email": "customer_test@payledger.local" }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.purpose").value("CHANGE_PIN"))
+                .andExpect(jsonPath("$.maskedEmail").value("cu***@payledger.local"));
+
+        // Extract dispatched OTP from MimeMessage subject and change PIN
+        jakarta.mail.internet.MimeMessage[] sentMessages = {null};
+        org.mockito.Mockito.verify(javaMailSender, times(1))
+                .send(org.mockito.ArgumentMatchers.argThat((jakarta.mail.internet.MimeMessage msg) -> {
+                    sentMessages[0] = msg;
+                    return true;
+                }));
+        String changeOtp = sentMessages[0].getSubject().replaceAll("\\D", "");
+
+        mockMvc.perform(post("/api/v1/wallet/pin/change")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "currentPin": "1234",
+                                  "newPin": "5678",
+                                  "otp": "%s",
+                                  "email": "customer_test@payledger.local"
+                                }
+                                """.formatted(changeOtp)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.walletId").value("AC10002"));
+
+        // Forgot PIN flow
+        mockMvc.perform(post("/api/v1/wallet/pin/forgot/send-otp")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "email": "customer_test@payledger.local" }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.purpose").value("FORGOT_PIN"));
+
+        org.mockito.Mockito.verify(javaMailSender, times(2))
+                .send(org.mockito.ArgumentMatchers.argThat((jakarta.mail.internet.MimeMessage msg) -> {
+                    sentMessages[0] = msg;
+                    return true;
+                }));
+        String forgotOtp = sentMessages[0].getSubject().replaceAll("\\D", "");
+
+        mockMvc.perform(post("/api/v1/wallet/pin/verify-otp")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "purpose": "FORGOT_PIN",
+                                  "otp": "%s",
+                                  "email": "customer_test@payledger.local"
+                                }
+                                """.formatted(forgotOtp)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verified").value(true));
+
+        mockMvc.perform(post("/api/v1/wallet/pin/forgot")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "newPin": "9090",
+                                  "otp": "%s",
+                                  "email": "customer_test@payledger.local"
+                                }
+                                """.formatted(forgotOtp)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.walletId").value("AC10002"));
     }
 
     private static RSAKey generateRsaKey(String keyId) {
