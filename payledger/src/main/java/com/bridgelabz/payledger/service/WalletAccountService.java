@@ -34,6 +34,9 @@ public class WalletAccountService {
 
     private static final long DEFAULT_CAP_PAISE = 1_000_000L;
     private static final int DEFAULT_TXN_DAILY_LIMIT = 10;
+    private static final long DEFAULT_FULL_CAP_PAISE = 20_000_000L;
+    private static final long DEFAULT_FULL_P2P_DAILY_LIMIT = 5_000_000L;
+    private static final int DEFAULT_FULL_TXN_DAILY_LIMIT = 20;
 
     private final AppUserRepository appUserRepository;
     private final TierRepository tierRepository;
@@ -134,14 +137,18 @@ public class WalletAccountService {
 
     @Transactional(readOnly = true)
     public WalletSummaryResponse buildWalletSummary(AppUser user, Account wallet) {
-        String tierCode = StringUtils.hasText(user.getTierCode()) ? user.getTierCode() : "BASIC";
+        boolean kycApproved = "APPROVED".equalsIgnoreCase(user.getKycStatus());
+        String tierCode = kycApproved
+                ? "FULL"
+                : (StringUtils.hasText(user.getTierCode()) ? user.getTierCode() : "BASIC");
         Tier tier = tierRepository.findById(tierCode).orElse(null);
-        long balanceCap = tier != null ? tier.getBalanceCap() : DEFAULT_CAP_PAISE;
-        long monthlyLoadLimit = tier != null ? tier.getMonthlyLoadLimit() : DEFAULT_CAP_PAISE;
-        long p2pDailyLimit = tier != null ? tier.getP2pDailyLimit() : 0L;
-        int txnCountDaily = tier != null ? tier.getTxnCountDaily() : DEFAULT_TXN_DAILY_LIMIT;
-        boolean p2pAllowed = tier != null && Boolean.TRUE.equals(tier.getP2pAllowed());
-        String tierLabel = tier != null ? tier.getName() : ("FULL".equals(tierCode) ? "Full KYC" : "Basic (min KYC)");
+        boolean isFullTier = "FULL".equalsIgnoreCase(tierCode) || kycApproved;
+        long balanceCap = tier != null ? tier.getBalanceCap() : (isFullTier ? DEFAULT_FULL_CAP_PAISE : DEFAULT_CAP_PAISE);
+        long monthlyLoadLimit = tier != null ? tier.getMonthlyLoadLimit() : (isFullTier ? DEFAULT_FULL_CAP_PAISE : DEFAULT_CAP_PAISE);
+        long p2pDailyLimit = tier != null ? tier.getP2pDailyLimit() : (isFullTier ? DEFAULT_FULL_P2P_DAILY_LIMIT : 0L);
+        int txnCountDaily = tier != null ? tier.getTxnCountDaily() : (isFullTier ? DEFAULT_FULL_TXN_DAILY_LIMIT : DEFAULT_TXN_DAILY_LIMIT);
+        boolean p2pAllowed = tier != null ? Boolean.TRUE.equals(tier.getP2pAllowed()) : isFullTier;
+        String tierLabel = tier != null ? tier.getName() : (isFullTier ? "Full KYC" : "Basic (min KYC)");
 
         Long rawBalance = balanceSnapshotRepository.findBalanceByAccountId(wallet.getId());
         long balance = rawBalance != null ? rawBalance : 0L;

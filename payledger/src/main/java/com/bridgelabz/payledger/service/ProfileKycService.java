@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
 @Service
 public class ProfileKycService {
 
-    private static final Pattern AADHAAR_PATTERN = Pattern.compile("^[2-9](?:\\d{11}|\\d{15})$");
+    private static final Pattern AADHAAR_PATTERN = Pattern.compile("^[2-9]\\d{11}$");
     private static final Pattern PAN_PATTERN = Pattern.compile("^[A-Z]{5}[0-9]{4}[A-Z]$");
     private static final Pattern OTP_PATTERN = Pattern.compile("^\\d{6}$");
     private static final int OTP_EXPIRY_SECONDS = 300;
@@ -95,9 +95,9 @@ public class ProfileKycService {
 
         if (!AADHAAR_PATTERN.matcher(cleanDigits).matches()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Enter a valid 12-digit Aadhaar number or 16-digit VID (cannot start with 0 or 1).");
+                    "Enter a valid 12-digit Aadhaar number (cannot start with 0 or 1).");
         }
-        if (cleanDigits.length() == 12 && !isValidVerhoeff(cleanDigits)) {
+        if (!isValidVerhoeff(cleanDigits)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Invalid Aadhaar number checksum.");
         }
@@ -273,9 +273,7 @@ public class ProfileKycService {
 
     private String maskAadhaar(String digits) {
         String last4 = digits.substring(digits.length() - 4);
-        return digits.length() == 16
-                ? "XXXX-XXXX-XXXX-" + last4
-                : "XXXX-XXXX-" + last4;
+        return "XXXX-XXXX-" + last4;
     }
 
     private String maskPan(String pan) {
