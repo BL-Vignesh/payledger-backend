@@ -40,7 +40,7 @@ public final class ProfileKycDtos {
 
     @Schema(description = "Aadhaar and PAN KYC submission payload")
     public record SubmitKycRequest(
-            @Schema(description = "12-digit Aadhaar number or 16-digit VID", example = "999999990019")
+            @Schema(description = "12-digit Aadhaar number", example = "999999990019")
             @NotBlank(message = "Aadhaar number is required")
             String aadhaarNumber,
             @Schema(description = "10-character Indian PAN", example = "ABCDE1234F")

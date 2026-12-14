@@ -98,6 +98,12 @@ class ProfileKycServiceTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
                         .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        assertThatThrownBy(() -> profileKycService.submitKyc(
+                customer, new SubmitKycRequest("9999999900191234", "ABCDE1234F")))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
     }
 
     @Test
