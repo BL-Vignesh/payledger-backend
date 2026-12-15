@@ -56,7 +56,7 @@ public final class ProfileKycDtos {
     ) {
     }
 
-    @Schema(description = "Customer mobile and email verification flags")
+    @Schema(description = "Customer mobile and email verification flags and contact change quota")
     public record ContactVerificationResponse(
             @Schema(description = "True when mobile number is verified", example = "false")
             boolean mobileVerified,
@@ -65,8 +65,25 @@ public final class ProfileKycDtos {
             @Schema(description = "Mobile verification timestamp (UTC)", nullable = true)
             String mobileVerifiedAt,
             @Schema(description = "Email verification timestamp (UTC)", nullable = true)
-            String emailVerifiedAt
+            String emailVerifiedAt,
+            @Schema(description = "Completed mobile number changes", example = "0")
+            int mobileChangesUsed,
+            @Schema(description = "Remaining mobile number changes allowed", example = "3")
+            int mobileChangesRemaining,
+            @Schema(description = "Completed email address changes", example = "0")
+            int emailChangesUsed,
+            @Schema(description = "Remaining email address changes allowed", example = "3")
+            int emailChangesRemaining,
+            @Schema(description = "Maximum changes allowed per contact channel", example = "3")
+            int maxContactChanges
     ) {
+        public ContactVerificationResponse(
+                boolean mobileVerified,
+                boolean emailVerified,
+                String mobileVerifiedAt,
+                String emailVerifiedAt) {
+            this(mobileVerified, emailVerified, mobileVerifiedAt, emailVerifiedAt, 0, 3, 0, 3, 3);
+        }
     }
 
     @Schema(description = "Contact OTP dispatch request")
@@ -95,6 +112,31 @@ public final class ProfileKycDtos {
             @Schema(description = "Verification channel: MOBILE or EMAIL", example = "EMAIL")
             @NotBlank(message = "Verification channel is required")
             String channel,
+            @Schema(description = "6-digit OTP code", example = "123456")
+            @NotBlank(message = "OTP code is required")
+            String otp
+    ) {
+    }
+
+    @Schema(description = "Contact change OTP dispatch request")
+    public record SendContactChangeOtpRequest(
+            @Schema(description = "Verification channel: MOBILE or EMAIL", example = "EMAIL")
+            @NotBlank(message = "Verification channel is required")
+            String channel,
+            @Schema(description = "New mobile number (10 digits) or email address", example = "newuser@payledger.in")
+            @NotBlank(message = "New contact value is required")
+            String newValue
+    ) {
+    }
+
+    @Schema(description = "Contact change OTP verification request")
+    public record VerifyContactChangeOtpRequest(
+            @Schema(description = "Verification channel: MOBILE or EMAIL", example = "EMAIL")
+            @NotBlank(message = "Verification channel is required")
+            String channel,
+            @Schema(description = "New mobile number (10 digits) or email address", example = "newuser@payledger.in")
+            @NotBlank(message = "New contact value is required")
+            String newValue,
             @Schema(description = "6-digit OTP code", example = "123456")
             @NotBlank(message = "OTP code is required")
             String otp

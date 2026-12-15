@@ -3,11 +3,13 @@ package com.bridgelabz.payledger.service;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.ContactVerificationResponse;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.DecideKycRequest;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.OpsKycQueueItemResponse;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.SendContactChangeOtpRequest;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.SendOtpRequest;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.SendOtpResponse;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.SubmitKycRequest;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.SubmitKycResponse;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.UserKycResponse;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.VerifyContactChangeOtpRequest;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.VerifyOtpRequest;
 import com.bridgelabz.payledger.dto.WalletSummaryResponse;
 import com.bridgelabz.payledger.entity.AppUser;
@@ -35,8 +37,11 @@ public class ProfileKycService {
 
     private static final Pattern AADHAAR_PATTERN = Pattern.compile("^[2-9]\\d{11}$");
     private static final Pattern PAN_PATTERN = Pattern.compile("^[A-Z]{5}[0-9]{4}[A-Z]$");
+    private static final Pattern MOBILE_PATTERN = Pattern.compile("^[6-9]\\d{9}$");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
     private static final Pattern OTP_PATTERN = Pattern.compile("^\\d{6}$");
     private static final int OTP_EXPIRY_SECONDS = 300;
+    private static final int MAX_CONTACT_CHANGES = 3;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final String AUTO_MAKER_NOTE =
             "Auto-verified format, Verhoeff checksum, and uniqueness; awaiting Checker approval";
@@ -69,16 +74,19 @@ public class ProfileKycService {
     private final WalletLedgerService walletLedgerService;
     private final ProfileKycRepository profileKycRepository;
     private final OtpEmailService otpEmailService;
+    private final KeycloakAdminService keycloakAdminService;
 
     public ProfileKycService(
             WalletAccountService walletAccountService,
             WalletLedgerService walletLedgerService,
             ProfileKycRepository profileKycRepository,
-            OtpEmailService otpEmailService) {
+            OtpEmailService otpEmailService,
+            KeycloakAdminService keycloakAdminService) {
         this.walletAccountService = walletAccountService;
         this.walletLedgerService = walletLedgerService;
         this.profileKycRepository = profileKycRepository;
         this.otpEmailService = otpEmailService;
+        this.keycloakAdminService = keycloakAdminService;
     }
 
     @Transactional(readOnly = true)
@@ -173,6 +181,75 @@ public class ProfileKycService {
             maskedTarget = maskEmail(target);
         }
 
+        return dispatchOtp(user, channel, target, maskedTarget);
+    }
+
+    @Transactional
+    public ContactVerificationResponse verifyContactOtp(CurrentUser currentUser, VerifyOtpRequest request) {
+        String channel = normalizeChannel(request.channel());
+        String cleanOtp = normalizeOtp(request.otp());
+
+        AppUser user = walletAccountService.resolveAppUser(currentUser);
+        OtpChallengeRow challenge = profileKycRepository.findLatestActiveOtp(user.getId(), channel)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "No active OTP found. Please request a new OTP."));
+
+        validateOtpChallenge(challenge, cleanOtp);
+
+        profileKycRepository.markOtpConsumed(challenge.id());
+        profileKycRepository.markContactVerified(user.getId(), channel);
+        return profileKycRepository.findContactVerification(user.getId());
+    }
+
+    @Transactional
+    public SendOtpResponse sendContactChangeOtp(CurrentUser currentUser, SendContactChangeOtpRequest request) {
+        String channel = normalizeChannel(request.channel());
+        String newValue = normalizeContactValue(channel, request.newValue());
+        AppUser user = walletAccountService.resolveAppUser(currentUser);
+
+        ensureChangeAllowed(user, channel, newValue);
+
+        String maskedTarget = "MOBILE".equals(channel) ? maskMobile(newValue) : maskEmail(newValue);
+        return dispatchOtp(user, channel, newValue, maskedTarget);
+    }
+
+    @Transactional
+    public ContactVerificationResponse verifyContactChangeOtp(
+            CurrentUser currentUser,
+            VerifyContactChangeOtpRequest request) {
+        String channel = normalizeChannel(request.channel());
+        String newValue = normalizeContactValue(channel, request.newValue());
+        String cleanOtp = normalizeOtp(request.otp());
+        AppUser user = walletAccountService.resolveAppUser(currentUser);
+
+        ensureChangeAllowed(user, channel, newValue);
+
+        OtpChallengeRow challenge = profileKycRepository
+                .findLatestActiveOtpForTarget(user.getId(), channel, newValue)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "No active OTP found for this " + channel.toLowerCase(Locale.ROOT)
+                                + ". Please request a new OTP."));
+
+        validateOtpChallenge(challenge, cleanOtp);
+
+        boolean updated = profileKycRepository.updateContactAndMarkVerified(
+                user.getId(), channel, newValue, MAX_CONTACT_CHANGES);
+        if (!updated) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "You have reached the maximum limit of " + MAX_CONTACT_CHANGES + " "
+                            + channel.toLowerCase(Locale.ROOT) + " changes.");
+        }
+
+        profileKycRepository.markOtpConsumed(challenge.id());
+
+        if ("EMAIL".equals(channel)) {
+            keycloakAdminService.updateUserEmail(user.getRealmName(), user.getKeycloakUserId(), newValue);
+        }
+
+        return profileKycRepository.findContactVerification(user.getId());
+    }
+
+    private SendOtpResponse dispatchOtp(AppUser user, String channel, String target, String maskedTarget) {
         String otp = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
         Instant expiresAt = Instant.now().plusSeconds(OTP_EXPIRY_SECONDS);
         profileKycRepository.createContactOtpChallenge(user.getId(), channel, target, sha256Hex(otp), expiresAt);
@@ -186,19 +263,35 @@ public class ProfileKycService {
         return new SendOtpResponse(channel, maskedTarget, OTP_EXPIRY_SECONDS, testOtpCode);
     }
 
-    @Transactional
-    public ContactVerificationResponse verifyContactOtp(CurrentUser currentUser, VerifyOtpRequest request) {
-        String channel = normalizeChannel(request.channel());
-        String cleanOtp = request.otp().replaceAll("\\D", "");
+    private void ensureChangeAllowed(AppUser user, String channel, String newValue) {
+        int used = profileKycRepository.getContactChangeCount(user.getId(), channel);
+        if (used >= MAX_CONTACT_CHANGES) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "You have reached the maximum limit of " + MAX_CONTACT_CHANGES + " "
+                            + channel.toLowerCase(Locale.ROOT) + " changes.");
+        }
+        String current = "MOBILE".equals(channel) ? user.getMobile() : user.getEmail();
+        if (current != null && ("MOBILE".equals(channel)
+                ? current.equals(newValue)
+                : current.equalsIgnoreCase(newValue))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "New " + channel.toLowerCase(Locale.ROOT) + " must be different from your current one.");
+        }
+        if (profileKycRepository.existsContactForOtherUser(user.getId(), channel, newValue)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This " + channel.toLowerCase(Locale.ROOT) + " is already linked to another PayLedger account.");
+        }
+    }
+
+    private String normalizeOtp(String rawOtp) {
+        String cleanOtp = rawOtp == null ? "" : rawOtp.replaceAll("\\D", "");
         if (!OTP_PATTERN.matcher(cleanOtp).matches()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter the 6-digit OTP code.");
         }
+        return cleanOtp;
+    }
 
-        AppUser user = walletAccountService.resolveAppUser(currentUser);
-        OtpChallengeRow challenge = profileKycRepository.findLatestActiveOtp(user.getId(), channel)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "No active OTP found. Please request a new OTP."));
-
+    private void validateOtpChallenge(OtpChallengeRow challenge, String cleanOtp) {
         if (Instant.now().isAfter(challenge.expiresAt())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "OTP has expired. Please request a new OTP.");
@@ -208,10 +301,26 @@ public class ProfileKycService {
                 sha256Hex(cleanOtp).getBytes(StandardCharsets.UTF_8))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid OTP code.");
         }
+    }
 
-        profileKycRepository.markOtpConsumed(challenge.id());
-        profileKycRepository.markContactVerified(user.getId(), channel);
-        return profileKycRepository.findContactVerification(user.getId());
+    private String normalizeContactValue(String channel, String rawValue) {
+        String trimmed = rawValue == null ? "" : rawValue.trim();
+        if ("MOBILE".equals(channel)) {
+            String digits = trimmed.replaceAll("\\D", "");
+            if (digits.length() == 12 && digits.startsWith("91")) {
+                digits = digits.substring(2);
+            }
+            if (!MOBILE_PATTERN.matcher(digits).matches()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Enter a valid 10-digit Indian mobile number.");
+            }
+            return digits;
+        }
+        String normalizedEmail = trimmed.toLowerCase(Locale.ROOT);
+        if (!EMAIL_PATTERN.matcher(normalizedEmail).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a valid email address.");
+        }
+        return normalizedEmail;
     }
 
     @Transactional(readOnly = true)

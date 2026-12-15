@@ -35,6 +35,14 @@ public interface ProfileKycRepository {
 
     void markContactVerified(Long userId, String channel);
 
+    int getContactChangeCount(Long userId, String channel);
+
+    boolean existsContactForOtherUser(Long userId, String channel, String value);
+
+    Optional<OtpChallengeRow> findLatestActiveOtpForTarget(Long userId, String channel, String target);
+
+    boolean updateContactAndMarkVerified(Long userId, String channel, String newValue, int maxChanges);
+
     List<OpsKycQueueItemResponse> findOpsKycQueue();
 
     Optional<Long> decideKycSubmission(long submissionId, String status, String staffName, String decisionNote);
