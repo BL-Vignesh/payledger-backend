@@ -112,6 +112,13 @@
 			<artifactId>spring-boot-starter-mail</artifactId>
 		</dependency>
 
+		<!-- SMS: Twilio OTP delivery -->
+		<dependency>
+			<groupId>com.twilio.sdk</groupId>
+			<artifactId>twilio</artifactId>
+			<version>13.2.1</version>
+		</dependency>
+
 		<!-- Kafka test support: needed later for the consumer tests -->
 		<dependency>
 			<groupId>org.springframework.kafka</groupId>
