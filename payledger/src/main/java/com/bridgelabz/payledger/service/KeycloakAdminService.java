@@ -310,6 +310,29 @@ public class KeycloakAdminService {
         }
     }
 
+    /**
+     * Updates a user's verified email address in Keycloak.
+     */
+    public void updateUserEmail(String realm, String keycloakUserId, String newEmail) {
+        if (!StringUtils.hasText(realm) || !StringUtils.hasText(keycloakUserId) || !StringUtils.hasText(newEmail)) {
+            return;
+        }
+        String baseUrl = KeycloakSecurityProperties.normalizeIssuer(properties.admin().serverUrl());
+        String adminToken = obtainAdminAccessToken(realm);
+
+        try {
+            restClient.put()
+                    .uri(baseUrl + "/admin/realms/{realm}/users/{userId}", realm, keycloakUserId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("email", newEmail, "emailVerified", true))
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (HttpClientErrorException.NotFound ignored) {
+            // User absent in Keycloak; database state remains authoritative.
+        }
+    }
+
     private KeycloakUserRecord toUserRecord(
             String baseUrl,
             String adminToken,

@@ -2,10 +2,12 @@ package com.bridgelabz.payledger.service;
 
 import com.bridgelabz.payledger.dto.ProfileKycDtos.ContactVerificationResponse;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.DecideKycRequest;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.SendContactChangeOtpRequest;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.SendOtpRequest;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.SendOtpResponse;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.SubmitKycRequest;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.SubmitKycResponse;
+import com.bridgelabz.payledger.dto.ProfileKycDtos.VerifyContactChangeOtpRequest;
 import com.bridgelabz.payledger.dto.ProfileKycDtos.VerifyOtpRequest;
 import com.bridgelabz.payledger.dto.WalletSummaryResponse;
 import com.bridgelabz.payledger.entity.AppUser;
@@ -51,6 +53,9 @@ class ProfileKycServiceTest {
     private OtpEmailService otpEmailService;
 
     @Mock
+    private KeycloakAdminService keycloakAdminService;
+
+    @Mock
     private OtpSmsService otpSmsService;
 
     private ProfileKycService profileKycService;
@@ -59,7 +64,12 @@ class ProfileKycServiceTest {
     @BeforeEach
     void setUp() {
         profileKycService = new ProfileKycService(
-                walletAccountService, walletLedgerService, profileKycRepository, otpEmailService, otpSmsService);
+                walletAccountService,
+                walletLedgerService,
+                profileKycRepository,
+                otpEmailService,
+                keycloakAdminService,
+                otpSmsService);
         customer = new CurrentUser(
                 "sub-1", "ravi", "ravi@payledger.in",
                 "http://localhost:8180/realms/payledger-customer",
@@ -237,5 +247,111 @@ class ProfileKycServiceTest {
         profileKycService.decideOpsKyc(5L, staff, new DecideKycRequest("APPROVE", "Verified"));
 
         verify(profileKycRepository).updateUserKycStatusAndTier(7L, "APPROVED", "FULL");
+    }
+
+    @Test
+    void sendAndVerifyContactChangeOtp_updatesEmailAndSyncsKeycloak() {
+        AppUser user = new AppUser();
+        user.setId(7L);
+        user.setName("Ravi Kumar");
+        user.setEmail("ravi@payledger.in");
+        user.setRealmName("payledger-customer");
+        user.setKeycloakUserId("kc-7");
+
+        when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+        when(profileKycRepository.getContactChangeCount(7L, "EMAIL")).thenReturn(0);
+        when(profileKycRepository.existsContactForOtherUser(7L, "EMAIL", "new.ravi@payledger.in")).thenReturn(false);
+        when(otpEmailService.isExposeTestOtp()).thenReturn(false);
+
+        SendOtpResponse sent = profileKycService.sendContactChangeOtp(
+                customer, new SendContactChangeOtpRequest("EMAIL", "New.Ravi@payledger.in"));
+        assertThat(sent.channel()).isEqualTo("EMAIL");
+        assertThat(sent.testOtpCode()).isNull();
+
+        ArgumentCaptor<String> otpCaptor = ArgumentCaptor.forClass(String.class);
+        verify(otpEmailService).sendEmailOtp(eq("new.ravi@payledger.in"), eq("Ravi Kumar"), otpCaptor.capture(), eq(300));
+
+        ArgumentCaptor<String> hashCaptor = ArgumentCaptor.forClass(String.class);
+        verify(profileKycRepository).createContactOtpChallenge(
+                eq(7L), eq("EMAIL"), eq("new.ravi@payledger.in"), hashCaptor.capture(), any());
+
+        when(profileKycRepository.findLatestActiveOtpForTarget(7L, "EMAIL", "new.ravi@payledger.in"))
+                .thenReturn(Optional.of(new OtpChallengeRow(20L, hashCaptor.getValue(), Instant.now().plusSeconds(120))));
+        when(profileKycRepository.updateContactAndMarkVerified(7L, "EMAIL", "new.ravi@payledger.in", 3))
+                .thenReturn(true);
+        when(profileKycRepository.findContactVerification(7L))
+                .thenReturn(new ContactVerificationResponse(
+                        false, true, null, "2026-12-15T10:00:00Z", 0, 3, 1, 2, 3));
+
+        ContactVerificationResponse verified = profileKycService.verifyContactChangeOtp(
+                customer, new VerifyContactChangeOtpRequest("EMAIL", "new.ravi@payledger.in", otpCaptor.getValue()));
+
+        assertThat(verified.emailVerified()).isTrue();
+        assertThat(verified.emailChangesUsed()).isEqualTo(1);
+        assertThat(verified.emailChangesRemaining()).isEqualTo(2);
+        verify(profileKycRepository).markOtpConsumed(20L);
+        verify(keycloakAdminService).updateUserEmail("payledger-customer", "kc-7", "new.ravi@payledger.in");
+    }
+
+    @Test
+    void sendAndVerifyContactChangeOtp_updatesMobileInTestMode() {
+        AppUser user = new AppUser();
+        user.setId(7L);
+        user.setMobile("9876543210");
+
+        when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+        when(profileKycRepository.getContactChangeCount(7L, "MOBILE")).thenReturn(1);
+        when(profileKycRepository.existsContactForOtherUser(7L, "MOBILE", "9123456789")).thenReturn(false);
+        when(otpSmsService.isExposeTestOtp()).thenReturn(true);
+
+        SendOtpResponse sent = profileKycService.sendContactChangeOtp(
+                customer, new SendContactChangeOtpRequest("MOBILE", "+91 91234-56789"));
+        assertThat(sent.channel()).isEqualTo("MOBILE");
+        assertThat(sent.testOtpCode()).matches("\\d{6}");
+
+        ArgumentCaptor<String> hashCaptor = ArgumentCaptor.forClass(String.class);
+        verify(profileKycRepository).createContactOtpChallenge(
+                eq(7L), eq("MOBILE"), eq("9123456789"), hashCaptor.capture(), any());
+
+        when(profileKycRepository.findLatestActiveOtpForTarget(7L, "MOBILE", "9123456789"))
+                .thenReturn(Optional.of(new OtpChallengeRow(21L, hashCaptor.getValue(), Instant.now().plusSeconds(120))));
+        when(profileKycRepository.updateContactAndMarkVerified(7L, "MOBILE", "9123456789", 3))
+                .thenReturn(true);
+        when(profileKycRepository.findContactVerification(7L))
+                .thenReturn(new ContactVerificationResponse(
+                        true, false, "2026-12-15T10:00:00Z", null, 2, 1, 0, 3, 3));
+
+        ContactVerificationResponse verified = profileKycService.verifyContactChangeOtp(
+                customer, new VerifyContactChangeOtpRequest("MOBILE", "9123456789", sent.testOtpCode()));
+
+        assertThat(verified.mobileVerified()).isTrue();
+        assertThat(verified.mobileChangesUsed()).isEqualTo(2);
+        assertThat(verified.mobileChangesRemaining()).isEqualTo(1);
+    }
+
+    @Test
+    void sendContactChangeOtp_rejectsWhenLimitReachedOrDuplicate() {
+        AppUser user = new AppUser();
+        user.setId(7L);
+        user.setEmail("ravi@payledger.in");
+        user.setMobile("9876543210");
+
+        when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+        when(profileKycRepository.getContactChangeCount(7L, "EMAIL")).thenReturn(3);
+
+        assertThatThrownBy(() -> profileKycService.sendContactChangeOtp(
+                customer, new SendContactChangeOtpRequest("EMAIL", "other@payledger.in")))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        when(profileKycRepository.getContactChangeCount(7L, "MOBILE")).thenReturn(0);
+        when(profileKycRepository.existsContactForOtherUser(7L, "MOBILE", "9988776655")).thenReturn(true);
+
+        assertThatThrownBy(() -> profileKycService.sendContactChangeOtp(
+                customer, new SendContactChangeOtpRequest("MOBILE", "9988776655")))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.CONFLICT));
     }
 }

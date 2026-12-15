@@ -176,7 +176,12 @@ public class JdbcProfileKycRepository implements ProfileKycRepository {
     @Override
     public ContactVerificationResponse findContactVerification(Long userId) {
         return jdbcClient.sql("""
-                        SELECT mobile_verified, email_verified, mobile_verified_at, email_verified_at
+                        SELECT mobile_verified,
+                               email_verified,
+                               mobile_verified_at,
+                               email_verified_at,
+                               mobile_change_count,
+                               email_change_count
                           FROM payledger.app_user
                          WHERE id = :userId
                         """)
@@ -184,11 +189,19 @@ public class JdbcProfileKycRepository implements ProfileKycRepository {
                 .query((rs, rowNum) -> {
                     OffsetDateTime mobileAt = rs.getObject("mobile_verified_at", OffsetDateTime.class);
                     OffsetDateTime emailAt = rs.getObject("email_verified_at", OffsetDateTime.class);
+                    int mobileUsed = rs.getInt("mobile_change_count");
+                    int emailUsed = rs.getInt("email_change_count");
+                    int maxChanges = 3;
                     return new ContactVerificationResponse(
                             rs.getBoolean("mobile_verified"),
                             rs.getBoolean("email_verified"),
                             mobileAt != null ? mobileAt.toInstant().toString() : null,
-                            emailAt != null ? emailAt.toInstant().toString() : null
+                            emailAt != null ? emailAt.toInstant().toString() : null,
+                            mobileUsed,
+                            Math.max(0, maxChanges - mobileUsed),
+                            emailUsed,
+                            Math.max(0, maxChanges - emailUsed),
+                            maxChanges
                     );
                 })
                 .single();
@@ -263,6 +276,87 @@ public class JdbcProfileKycRepository implements ProfileKycRepository {
                     .param("userId", userId)
                     .update();
         }
+    }
+
+    @Override
+    public int getContactChangeCount(Long userId, String channel) {
+        String column = "MOBILE".equals(channel) ? "mobile_change_count" : "email_change_count";
+        Integer count = jdbcClient.sql("SELECT " + column + " FROM payledger.app_user WHERE id = :userId")
+                .param("userId", userId)
+                .query(Integer.class)
+                .single();
+        return count != null ? count : 0;
+    }
+
+    @Override
+    public boolean existsContactForOtherUser(Long userId, String channel, String value) {
+        String sql = "MOBILE".equals(channel)
+                ? "SELECT COUNT(*) FROM payledger.app_user WHERE mobile = :value AND id <> :userId"
+                : "SELECT COUNT(*) FROM payledger.app_user WHERE LOWER(email) = LOWER(:value) AND id <> :userId";
+        Integer count = jdbcClient.sql(sql)
+                .param("value", value)
+                .param("userId", userId)
+                .query(Integer.class)
+                .single();
+        return count != null && count > 0;
+    }
+
+    @Override
+    public Optional<OtpChallengeRow> findLatestActiveOtpForTarget(Long userId, String channel, String target) {
+        return jdbcClient.sql("""
+                        SELECT id, otp_hash, expires_at
+                          FROM payledger.contact_otp_challenge
+                         WHERE user_id = :userId
+                           AND channel = :channel
+                           AND target = :target
+                           AND consumed_at IS NULL
+                         ORDER BY id DESC
+                         LIMIT 1
+                        """)
+                .param("userId", userId)
+                .param("channel", channel)
+                .param("target", target)
+                .query((rs, rowNum) -> new OtpChallengeRow(
+                        rs.getLong("id"),
+                        rs.getString("otp_hash"),
+                        rs.getObject("expires_at", OffsetDateTime.class).toInstant()
+                ))
+                .optional();
+    }
+
+    @Override
+    public boolean updateContactAndMarkVerified(Long userId, String channel, String newValue, int maxChanges) {
+        int updated;
+        if ("MOBILE".equals(channel)) {
+            updated = jdbcClient.sql("""
+                            UPDATE payledger.app_user
+                               SET mobile = :newValue,
+                                   mobile_verified = true,
+                                   mobile_verified_at = now(),
+                                   mobile_change_count = mobile_change_count + 1
+                             WHERE id = :userId
+                               AND mobile_change_count < :maxChanges
+                            """)
+                    .param("newValue", newValue)
+                    .param("userId", userId)
+                    .param("maxChanges", maxChanges)
+                    .update();
+        } else {
+            updated = jdbcClient.sql("""
+                            UPDATE payledger.app_user
+                               SET email = :newValue,
+                                   email_verified = true,
+                                   email_verified_at = now(),
+                                   email_change_count = email_change_count + 1
+                             WHERE id = :userId
+                               AND email_change_count < :maxChanges
+                            """)
+                    .param("newValue", newValue)
+                    .param("userId", userId)
+                    .param("maxChanges", maxChanges)
+                    .update();
+        }
+        return updated > 0;
     }
 
     @Override
