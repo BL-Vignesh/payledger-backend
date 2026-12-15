@@ -75,18 +75,21 @@ public class ProfileKycService {
     private final ProfileKycRepository profileKycRepository;
     private final OtpEmailService otpEmailService;
     private final KeycloakAdminService keycloakAdminService;
+    private final OtpSmsService otpSmsService;
 
     public ProfileKycService(
             WalletAccountService walletAccountService,
             WalletLedgerService walletLedgerService,
             ProfileKycRepository profileKycRepository,
             OtpEmailService otpEmailService,
-            KeycloakAdminService keycloakAdminService) {
+            KeycloakAdminService keycloakAdminService,
+            OtpSmsService otpSmsService) {
         this.walletAccountService = walletAccountService;
         this.walletLedgerService = walletLedgerService;
         this.profileKycRepository = profileKycRepository;
         this.otpEmailService = otpEmailService;
         this.keycloakAdminService = keycloakAdminService;
+        this.otpSmsService = otpSmsService;
     }
 
     @Transactional(readOnly = true)
@@ -254,10 +257,13 @@ public class ProfileKycService {
         Instant expiresAt = Instant.now().plusSeconds(OTP_EXPIRY_SECONDS);
         profileKycRepository.createContactOtpChallenge(user.getId(), channel, target, sha256Hex(otp), expiresAt);
 
-        String testOtpCode = otp;
+        String testOtpCode;
         if ("EMAIL".equals(channel)) {
             otpEmailService.sendEmailOtp(target, user.getName(), otp, OTP_EXPIRY_SECONDS);
             testOtpCode = otpEmailService.isExposeTestOtp() ? otp : null;
+        } else {
+            otpSmsService.sendMobileOtp(target, otp, OTP_EXPIRY_SECONDS);
+            testOtpCode = otpSmsService.isExposeTestOtp() ? otp : null;
         }
 
         return new SendOtpResponse(channel, maskedTarget, OTP_EXPIRY_SECONDS, testOtpCode);
