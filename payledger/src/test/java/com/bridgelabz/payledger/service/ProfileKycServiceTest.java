@@ -50,13 +50,16 @@ class ProfileKycServiceTest {
     @Mock
     private OtpEmailService otpEmailService;
 
+    @Mock
+    private OtpSmsService otpSmsService;
+
     private ProfileKycService profileKycService;
     private CurrentUser customer;
 
     @BeforeEach
     void setUp() {
         profileKycService = new ProfileKycService(
-                walletAccountService, walletLedgerService, profileKycRepository, otpEmailService);
+                walletAccountService, walletLedgerService, profileKycRepository, otpEmailService, otpSmsService);
         customer = new CurrentUser(
                 "sub-1", "ravi", "ravi@payledger.in",
                 "http://localhost:8180/realms/payledger-customer",
@@ -184,6 +187,41 @@ class ProfileKycServiceTest {
         assertThat(verified.emailVerified()).isTrue();
         verify(profileKycRepository).markOtpConsumed(10L);
         verify(profileKycRepository).markContactVerified(7L, "EMAIL");
+    }
+
+    @Test
+    void sendAndVerifyContactOtp_marksMobileVerified() {
+        AppUser user = new AppUser();
+        user.setId(7L);
+        user.setName("Ravi Kumar");
+        user.setMobile("9876543210");
+
+        when(walletAccountService.resolveAppUser(customer)).thenReturn(user);
+        when(otpSmsService.isExposeTestOtp()).thenReturn(false);
+
+        SendOtpResponse sent = profileKycService.sendContactOtp(customer, new SendOtpRequest("MOBILE"));
+        assertThat(sent.channel()).isEqualTo("MOBILE");
+        assertThat(sent.testOtpCode()).isNull();
+
+        ArgumentCaptor<String> otpCaptor = ArgumentCaptor.forClass(String.class);
+        verify(otpSmsService).sendMobileOtp(eq("9876543210"), otpCaptor.capture(), eq(300));
+        assertThat(otpCaptor.getValue()).matches("\\d{6}");
+
+        ArgumentCaptor<String> hashCaptor = ArgumentCaptor.forClass(String.class);
+        verify(profileKycRepository).createContactOtpChallenge(
+                eq(7L), eq("MOBILE"), eq("9876543210"), hashCaptor.capture(), any());
+
+        when(profileKycRepository.findLatestActiveOtp(7L, "MOBILE"))
+                .thenReturn(Optional.of(new OtpChallengeRow(11L, hashCaptor.getValue(), Instant.now().plusSeconds(120))));
+        when(profileKycRepository.findContactVerification(7L))
+                .thenReturn(new ContactVerificationResponse(true, false, "2026-12-15T06:30:00Z", null));
+
+        ContactVerificationResponse verified = profileKycService.verifyContactOtp(
+                customer, new VerifyOtpRequest("MOBILE", otpCaptor.getValue()));
+
+        assertThat(verified.mobileVerified()).isTrue();
+        verify(profileKycRepository).markOtpConsumed(11L);
+        verify(profileKycRepository).markContactVerified(7L, "MOBILE");
     }
 
     @Test
