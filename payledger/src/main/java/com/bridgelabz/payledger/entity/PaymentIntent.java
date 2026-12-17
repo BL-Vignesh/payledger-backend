@@ -14,6 +14,8 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
+import org.hibernate.annotations.Generated;
+import org.hibernate.generator.EventType;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -75,6 +77,10 @@ public class PaymentIntent {
     @Version
     @Column(name = "version", nullable = false)
     private Long version = 0L;
+
+    @Generated(event = EventType.INSERT)
+    @Column(name = "transaction_no", insertable = false, updatable = false)
+    private Long transactionNo;
 
     @PrePersist
     void onCreate() {
