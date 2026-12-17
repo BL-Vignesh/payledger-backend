@@ -35,10 +35,7 @@ public interface AdminTransactionRepository
 
             SELECT
                 pi.created_at,
-                COALESCE(
-                    NULLIF(pi.gateway_order_id, ''),
-                    pi.id::text
-                ),
+                'TXN' || pi.transaction_no::text,
                 'Top-up',
                 'Gateway',
                 COALESCE(a.name, 'Unknown'),
